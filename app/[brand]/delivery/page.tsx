@@ -3316,8 +3316,8 @@ function SortableStopItem({ stop, index }: { stop: TourStop; index: number }) {
   )
 }
 
-const DEPOT = 'Rue Lamartine, Zone Industrielle des Distraits, 18390 Saint-Germain-du-Puy, France'
-const DEPOT_COORDS: [number, number] = [2.4524, 47.0873]  // Saint-Germain-du-Puy
+const DEPOT = '5 chemin de la palue de la blanche, 33440 Ambarès-et-Lagrave, France'
+const DEPOT_COORDS: [number, number] = [-0.51302, 44.942786]  // Ambarès-et-Lagrave (Bordeaux)
 const SERVICE_SECONDS = 10 * 60  // 10 min par arrêt pour déchargement
 
 function fmtETA(date: Date): string {

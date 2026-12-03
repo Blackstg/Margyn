@@ -27,9 +27,9 @@ interface MapStop {
   panel_details?: PanelItem[]
 }
 
-// Dépôt Bourges — Saint-Germain-du-Puy
-const DEPOT_COORDS: [number, number] = [2.4524, 47.0873]
-const DEPOT_LABEL = 'Dépôt Bourges'
+// Dépôt Bordeaux — Ambarès-et-Lagrave (même dépôt que delivery/page.tsx)
+const DEPOT_COORDS: [number, number] = [-0.51302, 44.942786]
+const DEPOT_LABEL = 'Dépôt Bordeaux'
 
 
 function stopColor(status: string) {
