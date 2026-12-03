@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { createBrowserClient } from '@supabase/auth-helpers-nextjs'
+import { createClient } from '@supabase/supabase-js'
 import {
   RefreshCw, Send, ArrowUpRight, Archive, ExternalLink,
   Inbox, CheckCheck, ChevronDown, ChevronUp, Search,
@@ -21,6 +22,34 @@ function savBrand(): 'moom' | 'bowa' {
 function savFetch(input: string, init?: RequestInit): Promise<Response> {
   const url = input + (input.includes('?') ? '&' : '?') + 'brand=' + savBrand()
   return fetch(url, init)
+}
+// Pièce jointe SAV → Zendesk. Le fichier part DIRECTEMENT du navigateur vers
+// Supabase Storage (URL signée), puis /api/sav/upload le transfère à Zendesk.
+// Vercel limitant les corps de requête à 4,5 Mo, une vidéo ne peut pas passer
+// par une route API en multipart.
+const SAV_MAX_UPLOAD = 50 * 1024 * 1024  // limite Zendesk par pièce jointe
+let _storage: ReturnType<typeof createClient> | null = null
+function storageClient() {
+  return (_storage ??= createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, { auth: { persistSession: false } }))
+}
+async function uploadSavAttachment(file: File): Promise<{ filename: string; token: string }> {
+  if (file.size > SAV_MAX_UPLOAD) throw new Error(`« ${file.name} » est trop lourd (${Math.round(file.size / 1048576)} Mo, max 50 Mo — limite Zendesk)`)
+  const signRes = await savFetch('/api/sav/upload?step=sign', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename: file.name }),
+  })
+  const sign = await savJson<{ path?: string; token?: string; error?: string }>(signRes, 'La préparation de l’envoi')
+  if (!signRes.ok || !sign.path || !sign.token) throw new Error(sign.error ?? `HTTP ${signRes.status}`)
+  const { error: upErr } = await storageClient().storage.from('sav-uploads')
+    .uploadToSignedUrl(sign.path, sign.token, file, { contentType: file.type || 'application/octet-stream' })
+  if (upErr) throw new Error(`Envoi de « ${file.name} » impossible : ${upErr.message}`)
+  const res = await savFetch('/api/sav/upload', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: sign.path, filename: file.name, contentType: file.type }),
+  })
+  const d = await savJson<{ token?: string; filename?: string; error?: string }>(res, 'Zendesk')
+  if (!res.ok || !d.token) throw new Error(d.error ?? `HTTP ${res.status}`)
+  return { filename: d.filename ?? file.name, token: d.token }
 }
 // Parse JSON de façon robuste : si le serveur renvoie une page d'erreur (HTML/texte,
 // ex. 500/504 transitoire), on lève une erreur claire au lieu du cryptique
@@ -1110,14 +1139,9 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
 
     setUploading(true); setError(null)
     try {
-      const uploaded = await Promise.all(files.map(async file => {
-        const form = new FormData()
-        form.append('file', file)
-        const res = await savFetch('/api/sav/upload', { method: 'POST', body: form })
-        const d   = await res.json() as { token?: string; filename?: string; error?: string }
-        if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
-        return { filename: d.filename ?? file.name, token: d.token! }
-      }))
+      // Envoi direct vers Supabase Storage puis transfert à Zendesk côté serveur :
+      // Vercel refuse les corps > 4,5 Mo (une vidéo ne passe pas en multipart).
+      const uploaded = await Promise.all(files.map(uploadSavAttachment))
       setAttachments(prev => [...prev, ...uploaded])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur upload')
@@ -1380,7 +1404,7 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
         multiple
         className="hidden"
         onChange={handleFileChange}
-        accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.zip,.doc,.docx,.xls,.xlsx"
+        accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.heic,.zip,.doc,.docx,.xls,.xlsx,video/*,.mp4,.mov,.m4v,.avi,.webm"
       />
       {!showDecisionPanel && (
         <div className="shrink-0 px-3 pt-2 border-t border-[#f2f2f7]">
@@ -1506,14 +1530,9 @@ function FollowUpPanel({ ticket, onSent }: {
     e.target.value = ''
     setUploading(true); setError(null)
     try {
-      const uploaded = await Promise.all(files.map(async file => {
-        const form = new FormData()
-        form.append('file', file)
-        const res = await savFetch('/api/sav/upload', { method: 'POST', body: form })
-        const d   = await res.json() as { token?: string; filename?: string; error?: string }
-        if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
-        return { filename: d.filename ?? file.name, token: d.token! }
-      }))
+      // Envoi direct vers Supabase Storage puis transfert à Zendesk côté serveur :
+      // Vercel refuse les corps > 4,5 Mo (une vidéo ne passe pas en multipart).
+      const uploaded = await Promise.all(files.map(uploadSavAttachment))
       setAttachments(prev => [...prev, ...uploaded])
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur upload')
@@ -1588,7 +1607,7 @@ function FollowUpPanel({ ticket, onSent }: {
         multiple
         className="hidden"
         onChange={handleFileChange}
-        accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.zip,.doc,.docx,.xls,.xlsx"
+        accept=".pdf,.jpg,.jpeg,.png,.gif,.webp,.heic,.zip,.doc,.docx,.xls,.xlsx,video/*,.mp4,.mov,.m4v,.avi,.webm"
       />
       <div className="flex items-center gap-1 px-2 pb-2 pt-1 border-t border-[#f2f2f7]">
         <button
