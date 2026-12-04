@@ -109,6 +109,17 @@ export async function getTrackInfo(items: TrackItem[]): Promise<any> {
   return call17('gettrackinfo', items)
 }
 
+// Transporteur à ENREGISTRER (consomme 1 quota par item) : YunExpress suit quasiment
+// tous nos colis de bout en bout, y compris le dernier kilomètre (Colissimo, GOFO…).
+// Mesuré le 4 déc. 2026 sur 148 colis : la détection auto n'a apporté un scan plus
+// récent que 1 fois (+2 h, n° GOFO déjà couvert par l'API officielle GOFO). On
+// n'enregistre donc qu'1 item au lieu de 2 → quota divisé par deux.
+// Exceptions connues que YunExpress ne suit pas : « UL… » et numéros 100 % chiffres.
+export function registerItemsFor(number: string): TrackItem[] {
+  if (/^UL/i.test(number) || /^\d+$/.test(number)) return [{ number }]
+  return [{ number, carrier: CARRIER.YUNEXPRESS }]
+}
+
 // Codes d'erreur 17Track (par numéro, dans data.rejected[].error.code)
 export const ERR17 = {
   ALREADY_REGISTERED: -18019901,

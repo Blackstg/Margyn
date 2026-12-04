@@ -5,7 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
 import { shopifyCreds } from '@/lib/tenant/integrations'
-import { getTrackInfo, normalize, mergeResults, register, registerOk, getQuota, ERR17, CARRIER, type Track17Result } from '@/lib/track17'
+import { getTrackInfo, normalize, mergeResults, register, registerOk, registerItemsFor, getQuota, ERR17, CARRIER, type Track17Result } from '@/lib/track17'
 import { auditTracking, type AuditIssue } from '@/lib/tracking/audit'
 import type { TrackingResult } from '@/lib/tracking/display'
 import { POST as trackingPOST } from '@/app/api/tracking/[brand]/route'
@@ -72,15 +72,15 @@ async function truthFor(numbers: string[]): Promise<{ map: Map<string, Track17Re
   return { map, unregistered }
 }
 
-// Réenregistre chez 17Track les colis jamais enregistrés (YunExpress + auto, comme
-// la page). Consomme du quota : ne fait rien s'il n'en reste pas assez.
+// Réenregistre chez 17Track les colis jamais enregistrés (même transporteur que
+// la page, cf. registerItemsFor). Consomme du quota : ne fait rien s'il n'en reste pas assez.
 async function reRegister(numbers: string[], quotaRemain: number): Promise<{ done: string[]; failed: number }> {
   const done: string[] = []
   let failed = 0
-  const budget = Math.floor(Math.max(0, quotaRemain - 50) / 2) // garde une marge pour les nouveaux colis
+  const budget = Math.max(0, quotaRemain - 50) // 1 quota par colis ; marge pour les nouveaux colis
   for (const number of numbers.slice(0, budget)) {
     try {
-      if (registerOk(await register([{ number, carrier: CARRIER.YUNEXPRESS }, { number }]))) done.push(number)
+      if (registerOk(await register(registerItemsFor(number)))) done.push(number)
       else failed++
     } catch { failed++ }
   }

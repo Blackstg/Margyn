@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
-import { register, registerOk, isNotRegistered, getTrackInfo, normalize, mergeResults, CARRIER, type Track17Result, type Track17Event, type TrackItem } from '@/lib/track17'
+import { register, registerOk, registerItemsFor, isNotRegistered, getTrackInfo, normalize, mergeResults, CARRIER, type Track17Result, type Track17Event, type TrackItem } from '@/lib/track17'
 import { getGofoResult, isGofoNumber } from '@/lib/gofo'
 
 // Transporteurs à interroger par marque (Moom expédie via YunExpress + Colissimo en fin de course)
@@ -44,7 +44,7 @@ async function getOrRefresh17(
   // quota passait pour un succès → le colis n'était plus jamais réenregistré et
   // restait bloqué sur « Commande en préparation » (cas Krom #1538, déc. 2026).
   let registered = !!row?.registered
-  if (!registered) { try { registered = registerOk(await register(items)) } catch { /* réessayé à la prochaine visite */ } }
+  if (!registered) { try { registered = registerOk(await register(registerItemsFor(number))) } catch { /* réessayé à la prochaine visite */ } }
 
   // Un appel en échec (limite de débit, panne) ≠ « rien de neuf » : dans ce cas on
   // n'avance PAS updated_at, pour que la visite suivante réinterroge 17Track au lieu
