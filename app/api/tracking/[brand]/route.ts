@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
-import { register, getTrackInfo, normalize, mergeResults, CARRIER, type Track17Result, type Track17Event, type TrackItem } from '@/lib/track17'
+import { register, registerOk, isNotRegistered, getTrackInfo, normalize, mergeResults, CARRIER, type Track17Result, type Track17Event, type TrackItem } from '@/lib/track17'
 import { getGofoResult, isGofoNumber } from '@/lib/gofo'
 
 // Transporteurs à interroger par marque (Moom expédie via YunExpress + Colissimo en fin de course)
@@ -39,21 +39,29 @@ async function getOrRefresh17(
   const items: TrackItem[] = carriers.map(c => (c ? { number, carrier: c } : { number }))
 
   // Enregistre (1×) chaque transporteur candidat, puis interroge et fusionne
+  // `register` renvoie HTTP 200 même s'il refuse (quota 17Track épuisé) : on ne
+  // marque enregistré que si 17Track l'a vraiment accepté. Avant, un refus pour
+  // quota passait pour un succès → le colis n'était plus jamais réenregistré et
+  // restait bloqué sur « Commande en préparation » (cas Krom #1538, déc. 2026).
   let registered = !!row?.registered
-  if (!registered) { try { await register(items); registered = true } catch { /* réessayé à la prochaine visite */ } }
+  if (!registered) { try { registered = registerOk(await register(items)) } catch { /* réessayé à la prochaine visite */ } }
 
   // Un appel en échec (limite de débit, panne) ≠ « rien de neuf » : dans ce cas on
   // n'avance PAS updated_at, pour que la visite suivante réinterroge 17Track au lieu
   // de servir l'ancien cache comme s'il était à jour.
   let failed = false
+  let notRegistered = 0
   const results = await Promise.all(items.map(async (it) => {
     try {
       const j = await getTrackInfo([it])
+      // Marqué enregistré mais inconnu de 17Track → à réenregistrer à la prochaine visite.
+      if (isNotRegistered(j)) notRegistered++
       const acc = j?.data?.accepted?.[0]
       return acc ? normalize(acc) : null
     } catch { failed = true; return null }
   }))
   const freshResult = mergeResults(results)
+  if (notRegistered === items.length) registered = false
 
   // Ne JAMAIS perdre l'historique. 17Track renvoie parfois moins d'events à un
   // instant T (ex. le provider YunExpress absent de la réponse alors que seul

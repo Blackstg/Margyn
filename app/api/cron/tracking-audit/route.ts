@@ -5,7 +5,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
 import { shopifyCreds } from '@/lib/tenant/integrations'
-import { getTrackInfo, normalize, mergeResults, CARRIER, type Track17Result } from '@/lib/track17'
+import { getTrackInfo, normalize, mergeResults, register, registerOk, getQuota, ERR17, CARRIER, type Track17Result } from '@/lib/track17'
 import { auditTracking, type AuditIssue } from '@/lib/tracking/audit'
 import type { TrackingResult } from '@/lib/tracking/display'
 import { POST as trackingPOST } from '@/app/api/tracking/[brand]/route'
@@ -50,8 +50,11 @@ const trackingOf = (o: Order) => {
 
 // Suivi de référence (17Track), par lots de 40 : YunExpress d'abord (le plus précis),
 // sinon détection automatique (ex. Colissimo direct sur Moom, numéros 6A…).
-async function truthFor(numbers: string[]): Promise<Map<string, Track17Result>> {
+// `unregistered` : numéros inconnus de 17Track sur YunExpress (jamais enregistrés,
+// typiquement quand le quota était épuisé) → aucune mise à jour possible.
+async function truthFor(numbers: string[]): Promise<{ map: Map<string, Track17Result>; unregistered: Set<string> }> {
   const map = new Map<string, Track17Result>()
+  const unregistered = new Set<string>()
   const query = async (nums: string[], carrier?: number) => {
     for (let i = 0; i < nums.length; i += 40) {
       try {
@@ -60,12 +63,28 @@ async function truthFor(numbers: string[]): Promise<Map<string, Track17Result>> 
           const r = normalize(acc)
           if (r && r.events.length) map.set(acc.number, r)
         }
+        if (carrier) for (const rej of j?.data?.rejected ?? []) if (rej?.error?.code === ERR17.NOT_REGISTERED) unregistered.add(rej.number)
       } catch { /* lot ignoré */ }
     }
   }
   await query(numbers, CARRIER.YUNEXPRESS)
   await query(numbers.filter(n => !map.has(n)))
-  return map
+  return { map, unregistered }
+}
+
+// Réenregistre chez 17Track les colis jamais enregistrés (YunExpress + auto, comme
+// la page). Consomme du quota : ne fait rien s'il n'en reste pas assez.
+async function reRegister(numbers: string[], quotaRemain: number): Promise<{ done: string[]; failed: number }> {
+  const done: string[] = []
+  let failed = 0
+  const budget = Math.floor(Math.max(0, quotaRemain - 50) / 2) // garde une marge pour les nouveaux colis
+  for (const number of numbers.slice(0, budget)) {
+    try {
+      if (registerOk(await register([{ number, carrier: CARRIER.YUNEXPRESS }, { number }]))) done.push(number)
+      else failed++
+    } catch { failed++ }
+  }
+  return { done, failed: failed + Math.max(0, numbers.length - budget) }
 }
 
 export async function GET(req: NextRequest) {
@@ -73,6 +92,8 @@ export async function GET(req: NextRequest) {
   const admin = createAdminClient()
   const report: { brand: string; order: string; tracking: string; issues: AuditIssue[] }[] = []
   let checked = 0, compared = 0, sampled = 0
+  const quota = await getQuota()
+  const unregisteredAll: { brand: string; order: string; tracking: string }[] = []
 
   for (const brand of BRANDS) {
     const orders = (await shippedOrders(brand)).filter(o => o.email && trackingOf(o))
@@ -81,7 +102,8 @@ export async function GET(req: NextRequest) {
     const { data: rows } = await admin.from('carrier_tracking').select('tracking_number, delivered, updated_at, status, step, carrier, eta_from, eta_to, events').in('tracking_number', nums)
     const done = new Set((rows ?? []).filter(r => r.delivered && Date.now() - new Date(r.updated_at).getTime() > 3 * 86400_000).map(r => r.tracking_number))
     const todo = orders.filter(o => !done.has(trackingOf(o)!))
-    const truth = await truthFor(todo.map(o => trackingOf(o)!))
+    const { map: truth, unregistered } = await truthFor(todo.map(o => trackingOf(o)!))
+    for (const o of todo) if (unregistered.has(trackingOf(o)!)) unregisteredAll.push({ brand, order: o.name, tracking: trackingOf(o)! })
 
     // 1) TOUS les colis : la logique d'affichage de la page appliquée aux données
     //    les plus fraîches (cache + 17Track du jour, fusionnés comme le fait l'API).
@@ -127,8 +149,20 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  // Colis jamais enregistrés chez 17Track : on tente de les réenregistrer s'il reste du quota.
+  const rereg = unregisteredAll.length && quota
+    ? await reRegister(unregisteredAll.map(u => u.tracking), quota.remain)
+    : { done: [] as string[], failed: unregisteredAll.length }
+  if (rereg.done.length) await admin.from('carrier_tracking').update({ registered: true, updated_at: new Date(0).toISOString() }).in('tracking_number', rereg.done)
+  const stillUnregistered = unregisteredAll.filter(u => !rereg.done.includes(u.tracking))
+  const quotaLow = !!quota && quota.remain < 300
+  const alerts: string[] = []
+  if (quota && quotaLow) alerts.push(`<b>Quota 17Track ${quota.remain === 0 ? 'ÉPUISÉ' : 'presque épuisé'}</b> : ${quota.remain} restant sur ${quota.total}. Sans quota, les nouveaux colis ne sont plus suivis et restent sur « Commande en préparation ». À recharger sur 17Track (API → Plans).`)
+  if (stillUnregistered.length) alerts.push(`<b>${stillUnregistered.length} colis non suivis par 17Track</b> (jamais enregistrés) : ${stillUnregistered.map(u => `${u.brand} ${u.order}`).join(', ')}. Ils seront réenregistrés automatiquement dès qu'il y aura du quota.`)
+  if (rereg.done.length) alerts.push(`${rereg.done.length} colis réenregistrés chez 17Track ce matin.`)
+
   const to = process.env.TRACKING_AUDIT_EMAIL
-  if (report.length && to && process.env.RESEND_API_KEY && req.nextUrl.searchParams.get('mail') !== '0') {
+  if ((report.length || alerts.length) && to && process.env.RESEND_API_KEY && req.nextUrl.searchParams.get('mail') !== '0') {
     const rows = report.map(r => `<tr><td style="padding:4px 8px">${r.brand}</td><td style="padding:4px 8px"><b>${r.order}</b><br><span style="color:#888">${r.tracking}</span></td><td style="padding:4px 8px">${r.issues.map(i => `<b>${i.kind}</b> : ${i.detail.replace(/</g, '&lt;')}`).join('<br>')}</td></tr>`).join('')
     await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -136,11 +170,11 @@ export async function GET(req: NextRequest) {
       body: JSON.stringify({
         from: 'Steero <notifications@notifications.bowa-concept.com>',
         to: [to],
-        subject: `Suivi client : ${report.length} colis à vérifier (${checked} contrôlés)`,
-        html: `<p>Écarts entre la page de suivi client et le suivi YunExpress (17Track). ${checked} colis contrôlés, dont ${compared} comparés à 17Track ; ${sampled} vérifiés via la page client.</p><table style="border-collapse:collapse;font:13px sans-serif">${rows}</table>`,
+        subject: quotaLow ? `⚠️ Suivi client : quota 17Track ${quota!.remain === 0 ? 'épuisé' : 'bas'} (${stillUnregistered.length} colis non suivis)` : `Suivi client : ${report.length} colis à vérifier (${checked} contrôlés)`,
+        html: `${alerts.map(a => `<p>${a}</p>`).join('')}<p>Écarts entre la page de suivi client et le suivi YunExpress (17Track). ${checked} colis contrôlés, dont ${compared} comparés à 17Track ; ${sampled} vérifiés via la page client.</p><table style="border-collapse:collapse;font:13px sans-serif">${rows}</table>`,
       }),
     }).catch(() => null)
   }
 
-  return NextResponse.json({ checked, compared, sampled, flagged: report.length, report })
+  return NextResponse.json({ checked, compared, sampled, flagged: report.length, quota, unregistered: stillUnregistered.length, reregistered: rereg.done.length, report })
 }

@@ -109,6 +109,34 @@ export async function getTrackInfo(items: TrackItem[]): Promise<any> {
   return call17('gettrackinfo', items)
 }
 
+// Codes d'erreur 17Track (par numéro, dans data.rejected[].error.code)
+export const ERR17 = {
+  ALREADY_REGISTERED: -18019901,
+  NOT_REGISTERED:     -18019902,
+  QUOTA:              -18019908,
+}
+
+// `register` répond HTTP 200 même quand il refuse (ex. quota épuisé) : le refus est
+// dans data.rejected. Vrai seulement si au moins un item est réellement suivi
+// (accepté maintenant ou déjà enregistré auparavant).
+export function registerOk(res: any): boolean {
+  if ((res?.data?.accepted?.length ?? 0) > 0) return true
+  return (res?.data?.rejected ?? []).some((r: any) => r?.error?.code === ERR17.ALREADY_REGISTERED)
+}
+
+export function isNotRegistered(res: any): boolean {
+  return (res?.data?.rejected ?? []).some((r: any) => r?.error?.code === ERR17.NOT_REGISTERED)
+}
+
+// Quota d'enregistrement restant (chaque numéro × transporteur enregistré en consomme 1).
+export async function getQuota(): Promise<{ total: number; used: number; remain: number } | null> {
+  try {
+    const res = await fetch(`${API}/getquota`, { method: 'POST', headers: headers(), body: '{}', cache: 'no-store' })
+    const d = (await res.json())?.data
+    return d ? { total: d.quota_total, used: d.quota_used, remain: d.quota_remain } : null
+  } catch { return null }
+}
+
 // Un "accepted" (gettrackinfo) ou "data" (webhook) → résultat normalisé (fusionne TOUS les providers)
 export function normalize(accepted: any): Track17Result | null {
   const ti = accepted?.track_info
