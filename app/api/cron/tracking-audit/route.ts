@@ -162,7 +162,9 @@ export async function GET(req: NextRequest) {
   if (rereg.done.length) alerts.push(`${rereg.done.length} colis réenregistrés chez 17Track ce matin.`)
 
   const to = process.env.TRACKING_AUDIT_EMAIL
-  if ((report.length || alerts.length) && to && process.env.RESEND_API_KEY && req.nextUrl.searchParams.get('mail') !== '0') {
+  // Mail UNIQUEMENT quand il faut recharger le quota 17Track (demande user, 7 déc. 2026).
+  // Les écarts d'affichage restent consultables dans la réponse JSON de ce cron.
+  if (quotaLow && to && process.env.RESEND_API_KEY && req.nextUrl.searchParams.get('mail') !== '0') {
     const rows = report.map(r => `<tr><td style="padding:4px 8px">${r.brand}</td><td style="padding:4px 8px"><b>${r.order}</b><br><span style="color:#888">${r.tracking}</span></td><td style="padding:4px 8px">${r.issues.map(i => `<b>${i.kind}</b> : ${i.detail.replace(/</g, '&lt;')}`).join('<br>')}</td></tr>`).join('')
     await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -170,7 +172,7 @@ export async function GET(req: NextRequest) {
       body: JSON.stringify({
         from: 'Steero <notifications@notifications.bowa-concept.com>',
         to: [to],
-        subject: quotaLow ? `⚠️ Suivi client : quota 17Track ${quota!.remain === 0 ? 'épuisé' : 'bas'} (${stillUnregistered.length} colis non suivis)` : `Suivi client : ${report.length} colis à vérifier (${checked} contrôlés)`,
+        subject: `⚠️ Recharger 17Track : quota ${quota!.remain === 0 ? 'épuisé' : `bas (${quota!.remain} restants)`}`,
         html: `${alerts.map(a => `<p>${a}</p>`).join('')}<p>Écarts entre la page de suivi client et le suivi YunExpress (17Track). ${checked} colis contrôlés, dont ${compared} comparés à 17Track ; ${sampled} vérifiés via la page client.</p><table style="border-collapse:collapse;font:13px sans-serif">${rows}</table>`,
       }),
     }).catch(() => null)
