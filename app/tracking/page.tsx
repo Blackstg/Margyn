@@ -118,6 +118,12 @@ export default function TrackingPage() {
         setError(data.error ?? 'Commande introuvable.')
       } else {
         setResult(data)
+        // Comme Krom/Moom : l'adresse devient un lien de suivi unique à partager
+        // au client (commande + email), qui relance la recherche à l'ouverture.
+        try {
+          const q = `?order=${encodeURIComponent(on.trim())}&email=${encodeURIComponent(em.trim())}`
+          window.history.replaceState(null, '', `${window.location.pathname}${q}`)
+        } catch { /* ignore */ }
       }
     } catch {
       setError('Erreur réseau. Veuillez réessayer.')
@@ -129,6 +135,7 @@ export default function TrackingPage() {
   function handleReset() {
     setResult(null)
     setError(null)
+    try { window.history.replaceState(null, '', window.location.pathname) } catch { /* ignore */ }
   }
 
   const mapAddress = result?.address ? geoAddress(result.address) : null
