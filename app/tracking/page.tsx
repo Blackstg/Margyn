@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, FormEvent } from 'react'
+import { useState, useEffect, FormEvent } from 'react'
 import Image from 'next/image'
 import nextDynamic from 'next/dynamic'
 import { geoAddress } from '@/lib/delivery/geo'
@@ -87,8 +87,21 @@ export default function TrackingPage() {
   const [error,     setError]     = useState<string | null>(null)
   const [result,    setResult]    = useState<TrackingResult | null>(null)
 
+  // Liens directs (?order=…&email=…, ex. redirigés depuis /tracking/bowa) :
+  // on préremplit et on lance la recherche, comme sur le suivi Krom/Moom.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    const em = q.get('email')?.trim() ?? ''
+    const on = q.get('order')?.trim() ?? ''
+    if (em && on) { setEmail(em); setOrderName(on); void lookup(em, on) }
+  }, [])
+
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    await lookup(email, orderName)
+  }
+
+  async function lookup(em: string, on: string) {
     setLoading(true)
     setError(null)
     setResult(null)
@@ -97,7 +110,7 @@ export default function TrackingPage() {
       const res  = await fetch('/api/tracking', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ email: email.trim(), order_name: orderName.trim() }),
+        body:    JSON.stringify({ email: em.trim(), order_name: on.trim() }),
       })
       const data = await res.json() as TrackingResult & { error?: string }
 

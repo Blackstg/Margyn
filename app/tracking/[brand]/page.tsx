@@ -179,7 +179,7 @@ function VerticalTimeline({ events, primary }: { events: TLEvent[]; primary: str
 const SESSION_KEY = (brand: string) => `tracking_session_${brand}`
 
 export default function BrandTrackingPage({ params }: { params: { brand: string } }) {
-  const { brand } = params
+  const brand = params.brand.toLowerCase()  // tolère « /tracking/Moom »
 
   const [settings,   setSettings]   = useState<TrackingSettings | null>(null)
   const [email,      setEmail]      = useState('')

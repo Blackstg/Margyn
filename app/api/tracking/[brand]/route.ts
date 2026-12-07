@@ -199,7 +199,7 @@ export async function POST(
   req: NextRequest,
   { params }: { params: { brand: string } }
 ) {
-  const { brand } = params
+  const brand = params.brand.toLowerCase()  // « Moom » dans certains liens
   const creds = SHOPIFY[brand]
   if (!creds) return NextResponse.json({ error: 'Brand non supportée' }, { status: 400 })
 
