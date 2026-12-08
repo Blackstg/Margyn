@@ -10,6 +10,8 @@ export interface SnapshotData {
   cogs: number
   spend: number
   fulfillment_cost: number
+  // CA des ventes privées (Choose…) reconstitué : 0 € dans Shopify, hors ROAS
+  private_sales_ca?: number
 }
 
 interface Props {
@@ -39,6 +41,9 @@ interface Item {
 }
 
 function items(d: SnapshotData, roasTarget: number, brand: string): Item[] {
+  const ps = d.private_sales_ca ?? 0
+  const ca = d.total_sales + ps          // CA affiché = Shopify + ventes privées
+  // ROAS sur le CA Shopify seul : les ventes privées ne viennent pas de la pub
   const roas = d.spend > 0 ? d.total_sales / d.spend : null
   const roasGood = roas != null ? roas >= roasTarget : null
   const netProfit = d.gross_profit - d.spend - d.fulfillment_cost
@@ -54,7 +59,8 @@ function items(d: SnapshotData, roasTarget: number, brand: string): Item[] {
         `= ${fmt(netProfit)}`,
       ].join('\n')
     : [
-        `CA           ${fmt(d.total_sales)}`,
+        `CA           ${fmt(ca)}`,
+        ...(ps > 0 ? [`  dont Choose ${fmt(ps)}`] : []),
         `− COGS       ${fmt(d.cogs)}`,
         `− Pub        ${fmt(d.spend)}`,
         `− Livraison  ${fmt(d.fulfillment_cost)}`,
@@ -65,8 +71,10 @@ function items(d: SnapshotData, roasTarget: number, brand: string): Item[] {
     {
       icon: DollarSign,
       label: 'Ventes',
-      value: fmt(d.total_sales),
-      sub: `Marge ${d.total_sales > 0 ? ((d.gross_profit / d.total_sales) * 100).toFixed(1) : 0}%`,
+      value: fmt(ca),
+      sub: ps > 0
+        ? `dont Choose ${fmt(ps)} · marge ${ca > 0 ? ((d.gross_profit / ca) * 100).toFixed(1) : 0}%`
+        : `Marge ${ca > 0 ? ((d.gross_profit / ca) * 100).toFixed(1) : 0}%`,
     },
     {
       icon: TrendingUp,
@@ -80,13 +88,13 @@ function items(d: SnapshotData, roasTarget: number, brand: string): Item[] {
       icon: ShoppingBag,
       label: 'Commandes',
       value: d.order_count.toLocaleString('fr-FR'),
-      sub: d.order_count > 0 ? `Panier moy. ${fmt(d.total_sales / d.order_count)}` : '—',
+      sub: d.order_count > 0 ? `Panier moy. ${fmt(ca / d.order_count)}` : '—',
     },
     {
       icon: Package,
       label: 'COGS',
       value: fmt(d.cogs),
-      sub: d.total_sales > 0 ? `${((d.cogs / d.total_sales) * 100).toFixed(1)}% du CA` : '—',
+      sub: ca > 0 ? `${((d.cogs / ca) * 100).toFixed(1)}% du CA` : '—',
     },
     {
       icon: Megaphone,

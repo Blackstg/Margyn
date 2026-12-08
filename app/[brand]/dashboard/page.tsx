@@ -136,7 +136,7 @@ async function fetchSnapshotData(brand: Brand, date: string): Promise<SnapshotDa
   const prevMonthStr = `${prevMonthStart.getFullYear()}-${String(prevMonthStart.getMonth()+1).padStart(2,'0')}-01`
 
   const [snapshotsRes, spendRes, campaignStatsRes, fixedCostsRaw, , sampleTodayRes, samplePrevRes] = await Promise.all([
-    supabase.from('daily_snapshots').select('total_sales, order_count, gross_profit, cogs, fulfillment_cost')
+    supabase.from('daily_snapshots').select('total_sales, order_count, gross_profit, cogs, fulfillment_cost, private_sales_ca')
       .eq('date', date).in('brand', brands),
     supabase.from('ad_spends').select('spend').eq('date', date).in('brand', brands),
     campaignIds.length > 0
@@ -165,15 +165,17 @@ async function fetchSnapshotData(brand: Brand, date: string): Promise<SnapshotDa
       order_count:      acc.order_count      + (r.order_count      ?? 0),
       cogs:             acc.cogs             + (r.cogs             ?? 0),
       fulfillment_cost: acc.fulfillment_cost + (r.fulfillment_cost ?? 0),
+      private_sales_ca: acc.private_sales_ca + (Number(r.private_sales_ca) || 0),
       gross_profit: 0,
     }),
-    { total_sales: 0, order_count: 0, gross_profit: 0, cogs: 0, fulfillment_cost: 0 }
+    { total_sales: 0, order_count: 0, gross_profit: 0, cogs: 0, fulfillment_cost: 0, private_sales_ca: 0 }
   )
 
-  // TVA correction for Bowa
+  // TVA correction for Bowa. Ventes privées (Choose, à 0 € dans Shopify) : leur CA
+  // reconstitué s'ajoute à la marge — leur coût produit est déjà dans cogs.
   snap.gross_profit = brand === 'bowa'
     ? Math.round(snap.total_sales * (5 / 6)) - snap.cogs
-    : snap.total_sales - snap.cogs
+    : snap.total_sales + snap.private_sales_ca - snap.cogs
 
   // Bowa fulfillment: CPO from previous month × non-sample orders today
   if (brand === 'bowa') {
@@ -214,7 +216,7 @@ async function fetchSnapshotData(brand: Brand, date: string): Promise<SnapshotDa
   )
   const spend = Math.max(spendFromCampaigns, spendFromAdSpends)
 
-  if (snap.total_sales === 0 && spend === 0) return null
+  if (snap.total_sales === 0 && snap.private_sales_ca === 0 && spend === 0) return null
 
   return { ...snap, spend }
 }
