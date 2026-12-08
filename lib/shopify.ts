@@ -92,11 +92,16 @@ export interface DailyMetrics {
   gifting_count: number
   gifting_cogs: number
   // Ventes privées (Choose…) : à 0 € dans Shopify, CA reconstitué via private_sale_prices
-  private_sales_ca: number        // reversé par la plateforme (compté comme CA au dashboard)
+  private_sales_ca: number        // reversé TTC par la plateforme (compté comme CA, comme le CA Shopify TTC)
   private_sales_ttc: number       // prix payé par le client sur la plateforme
   private_sales_count: number
   private_sales_unpriced: number  // lignes sans prix connu (ré-importer un CSV)
 }
+
+// TVA appliquée au reversé : le CSV Choose donne le reversé HT (« Prix Achat ») ;
+// le CA Mōom étant compté TTC, on compte le reversé TTC = HT × 1,2
+// (= prix client − 20 % de commission Choose).
+export const PRIVATE_SALE_VAT = 0.2
 
 // Grille de prix d'une vente privée : variant_id → prix client TTC / reversé HT
 export type PrivateSalePrices = Map<number, { ttc: number; payout: number }>
@@ -445,7 +450,7 @@ export async function computeMetrics(
       entry.private_sales_count += 1
       for (const item of order.line_items) {
         const pr = privatePriceOf(item.variant_id)
-        if (pr) { entry.private_sales_ca += pr.payout * item.quantity; entry.private_sales_ttc += pr.ttc * item.quantity }
+        if (pr) { entry.private_sales_ca += pr.payout * (1 + PRIVATE_SALE_VAT) * item.quantity; entry.private_sales_ttc += pr.ttc * item.quantity }
         else entry.private_sales_unpriced += 1
       }
     } else if (orderTotal === 0) {

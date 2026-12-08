@@ -155,7 +155,7 @@ export default function VentesPriveesPage() {
                     <div className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-sm">
                       <span className="text-[#6b6b63]">CA (retail)</span><span className="text-right font-medium">{eur(m.ca)}</span>
                       <span className="text-[#6b6b63]">Commission Choose</span><span className="text-right text-[#c7293a]">− {eur(m.commission)}</span>
-                      <span className="text-[#6b6b63]">Reversé (encaissé)</span><span className="text-right font-medium">{eur(m.reverse)}</span>
+                      <span className="text-[#6b6b63]">Reversé HT (TTC compté au CA : × 1,2)</span><span className="text-right font-medium">{eur(m.reverse)}</span>
                       <span className="text-[#6b6b63]">Coût produit (estimé)</span><span className="text-right text-[#9b9b93]">{eur(m.cogs)} · déjà compté via Shopify</span>
                     </div>
                   </div>
@@ -182,11 +182,11 @@ export default function VentesPriveesPage() {
           <div className="bg-white rounded-[20px] shadow-[0_2px_16px_rgba(0,0,0,0.06)] overflow-hidden">
             <div className="px-6 py-4 border-b border-[#f0f0ee]">
               <h2 className="text-sm font-semibold text-[#1a1a2e]">Choose — calculé automatiquement</h2>
-              <p className="text-xs text-[#6b6b63] mt-0.5">Commandes Shopify « choose » × prix importés · le reversé est compté au CA du dashboard, jour par jour</p>
+              <p className="text-xs text-[#6b6b63] mt-0.5">Commandes Shopify « choose » × prix importés · le reversé TTC (prix client − 20 % Choose) est compté au CA du dashboard, jour par jour</p>
             </div>
             <div className="px-6 py-3">
               <div className="grid grid-cols-[1fr_auto_auto_auto] gap-3 px-1 py-2 text-[10px] font-semibold uppercase tracking-wide text-[#9b9b93]">
-                <span>Mois</span><span className="text-right">Commandes</span><span className="text-right">Ventes client</span><span className="text-right">Reversé (CA)</span>
+                <span>Mois</span><span className="text-right">Commandes</span><span className="text-right">Ventes client</span><span className="text-right">Reversé TTC (CA)</span>
               </div>
               {auto.map(a => (
                 <div key={a.month} className="px-1 py-2.5 border-t border-[#f5f5f3] text-sm">
