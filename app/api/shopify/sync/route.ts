@@ -8,6 +8,7 @@ import {
   fetchProducts,
   computeMetrics,
   loadSteeroCosts,
+  loadPrivateSalePrices,
   normalizeProducts,
   normalizeVariants,
   aggregateProductSales,
@@ -103,8 +104,9 @@ export async function POST(req: NextRequest) {
       // ── 2. Compute metrics ─────────────────────────────────────────────────
       const shippingRate = shippingRates[store.brand] ?? 0
       const steeroCosts  = await loadSteeroCosts(supabase, store.brand)
+      const privatePrices = await loadPrivateSalePrices(supabase, store.brand)
       const [metrics, normalizedProducts, variantRows] = await Promise.all([
-        computeMetrics(store, orders, products, shippingRate, steeroCosts),
+        computeMetrics(store, orders, products, shippingRate, steeroCosts, privatePrices),
         normalizeProducts(store, products),
         normalizeVariants(store, products),
       ])

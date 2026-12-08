@@ -336,7 +336,7 @@ async function fetchKpiData(brand: Brand, from: string, to: string, days: number
     .eq('brand', brand)
 
   const [snapshotsRes, marketingRes, fixedCostsRaw, settingsRes, suppRes] = await Promise.all([
-    supabase.from('daily_snapshots').select('total_sales, gross_profit, order_count, cogs, fulfillment_cost, returns')
+    supabase.from('daily_snapshots').select('date, total_sales, gross_profit, order_count, cogs, fulfillment_cost, returns, private_sales_ca')
       .gte('date', from).lte('date', to).in('brand', brands),
     supabase.from('ad_spends').select('spend')
       .gte('date', from).lte('date', to).in('brand', brands),
@@ -534,7 +534,16 @@ async function fetchKpiData(brand: Brand, from: string, to: string, days: number
   // au total ; les fees sont un coût déduit du net (à la place du marketing).
   type SuppRow = { source: string; amount?: number | null; fees?: number | null; month: string }
   const bySource = new Map<string, { amount: number; fees: number }>()
+  // Ventes privées Choose calculées automatiquement, JOUR PAR JOUR (commandes
+  // Shopify « choose » à 0 € × grille de prix importée) → daily_snapshots.private_sales_ca.
+  // Un mois calculé ainsi ignore son éventuelle ligne manuelle Choose (pas de doublon).
+  type PsRow = { date?: string; private_sales_ca?: number | null }
+  const psRows = (snapshotsRes.data ?? []) as PsRow[]
+  const psAuto = psRows.reduce((s, r) => s + (Number(r.private_sales_ca) || 0), 0)
+  const psAutoMonths = new Set(psRows.filter(r => (Number(r.private_sales_ca) || 0) > 0).map(r => (r.date ?? '').slice(0, 7) + '-01'))
+  if (psAuto > 0) bySource.set('Choose', { amount: psAuto, fees: 0 })
   for (const r of ((suppRes as { data: SuppRow[] | null }).data ?? []) as SuppRow[]) {
+    if (/choose/i.test(r.source) && psAutoMonths.has(r.month)) continue
     const cur = bySource.get(r.source) ?? { amount: 0, fees: 0 }
     cur.amount += r.amount ?? 0
     cur.fees   += r.fees ?? 0

@@ -49,6 +49,8 @@ export interface ShopifyOrder {
   total_shipping_price_set: ShopifyMoneySet
   line_items: ShopifyLineItem[]
   refunds: ShopifyRefund[]
+  tags?: string
+  source_name?: string
 }
 
 interface ShopifyVariant {
@@ -89,6 +91,29 @@ export interface DailyMetrics {
   discounts: number
   gifting_count: number
   gifting_cogs: number
+  // Ventes privées (Choose…) : à 0 € dans Shopify, CA reconstitué via private_sale_prices
+  private_sales_ca: number        // reversé par la plateforme (compté comme CA au dashboard)
+  private_sales_ttc: number       // prix payé par le client sur la plateforme
+  private_sales_count: number
+  private_sales_unpriced: number  // lignes sans prix connu (ré-importer un CSV)
+}
+
+// Grille de prix d'une vente privée : variant_id → prix client TTC / reversé HT
+export type PrivateSalePrices = Map<number, { ttc: number; payout: number }>
+
+// Commande issue d'une vente privée Choose (arrive à 0 € dans Shopify)
+export function isPrivateSaleOrder(o: Pick<ShopifyOrder, 'tags' | 'source_name'>): boolean {
+  if ((o.source_name ?? '').toLowerCase() === 'choose') return true
+  return (o.tags ?? '').split(',').some(t => t.trim().toLowerCase() === 'choose')
+}
+
+export async function loadPrivateSalePrices(
+  supabase: { from: (t: string) => any }, // eslint-disable-line @typescript-eslint/no-explicit-any
+  brand: string,
+): Promise<PrivateSalePrices> {
+  const { data } = await supabase.from('private_sale_prices').select('variant_id, price_ttc, payout_ht').eq('brand', brand)
+  return new Map(((data ?? []) as { variant_id: string | number; price_ttc: number; payout_ht: number }[])
+    .map(r => [Number(r.variant_id), { ttc: Number(r.price_ttc), payout: Number(r.payout_ht) }]))
 }
 
 export interface NormalizedProduct {
@@ -192,7 +217,7 @@ export async function fetchOrders(
     `&created_at_min=${encodeURIComponent(createdAtMin)}` +
     `&created_at_max=${encodeURIComponent(createdAtMax)}` +
     `&fields=id,created_at,financial_status,total_price,subtotal_price,` +
-    `total_discounts,total_shipping_price_set,line_items,refunds,cancel_reason`
+    `total_discounts,total_shipping_price_set,line_items,refunds,cancel_reason,tags,source_name`
 
   while (true) {
     const { data, nextPageInfo } = await shopifyFetch<{ orders: ShopifyOrder[] }>(
@@ -301,7 +326,8 @@ export async function computeMetrics(
   products: ShopifyProduct[],
   shippingRatePerOrder = 0,
   // Coûts saisis dans Steero (variant_id → coût), utilisés quand Shopify n'en a pas
-  fallbackCosts?: Map<number, number>
+  fallbackCosts?: Map<number, number>,
+  privatePrices?: PrivateSalePrices,
 ): Promise<DailyMetrics[]> {
   // Build variant_id → inventory_item_id map from products
   const variantToInventoryItem = new Map<number, number>()
@@ -323,6 +349,14 @@ export async function computeMetrics(
   }
   fallbackCosts?.forEach((cost, variantId) => { if (!variantCostMap.has(variantId)) variantCostMap.set(variantId, cost) })
 
+  // Prix vente privée : variante exacte, sinon une autre variante du MÊME produit
+  // (les coloris d'un produit ont le même prix Choose).
+  const variantProduct = new Map<number, number>()
+  for (const product of products) for (const v of product.variants) variantProduct.set(v.id, product.id)
+  const productPrice = new Map<number, { ttc: number; payout: number }>()
+  privatePrices?.forEach((pr, vid) => { const pid = variantProduct.get(vid); if (pid != null && !productPrice.has(pid)) productPrice.set(pid, pr) })
+  const privatePriceOf = (vid: number) => privatePrices?.get(vid) ?? productPrice.get(variantProduct.get(vid) ?? -1) ?? null
+
   // Aggregate by date
   const byDate = new Map<
     string,
@@ -335,6 +369,10 @@ export async function computeMetrics(
       discounts: number
       gifting_count: number
       gifting_cogs: number
+      private_sales_ca: number
+      private_sales_ttc: number
+      private_sales_count: number
+      private_sales_unpriced: number
     }
   >()
 
@@ -362,6 +400,10 @@ export async function computeMetrics(
       discounts: 0,
       gifting_count: 0,
       gifting_cogs: 0,
+      private_sales_ca: 0,
+      private_sales_ttc: 0,
+      private_sales_count: 0,
+      private_sales_unpriced: 0,
     }
 
     const orderTotal = parseFloat(order.total_price)
@@ -397,7 +439,16 @@ export async function computeMetrics(
     entry.returns += orderReturns
     entry.discounts += discounts
 
-    if (orderTotal === 0) {
+    if (isPrivateSaleOrder(order)) {
+      // Vente privée : 0 € dans Shopify mais ce n'est PAS du gifting. Coût produit et
+      // envoi restent comptés ci-dessus ; le CA (reversé) vient de la grille de prix.
+      entry.private_sales_count += 1
+      for (const item of order.line_items) {
+        const pr = privatePriceOf(item.variant_id)
+        if (pr) { entry.private_sales_ca += pr.payout * item.quantity; entry.private_sales_ttc += pr.ttc * item.quantity }
+        else entry.private_sales_unpriced += 1
+      }
+    } else if (orderTotal === 0) {
       entry.gifting_count += 1
       entry.gifting_cogs += orderCogs
     }
@@ -425,6 +476,10 @@ export async function computeMetrics(
       discounts: round(data.discounts),
       gifting_count: data.gifting_count,
       gifting_cogs: round(data.gifting_cogs),
+      private_sales_ca: round(data.private_sales_ca),
+      private_sales_ttc: round(data.private_sales_ttc),
+      private_sales_count: data.private_sales_count,
+      private_sales_unpriced: data.private_sales_unpriced,
     })
   }
 

@@ -1,5 +1,6 @@
 // Import d'un CSV de vente privée (Choose) pour Mōom.
-// POST { csv: string } → { months: [{ month, ca, reverse, cogs, cogs_matched, cogs_total, orders, products, unmatched:[{product, qty}] }] }
+// POST { csv: string } → { months: [{ month, ca, reverse, cogs, cogs_matched, cogs_total, orders, products, unmatched:[{product, qty}] }],
+//                          prices: [{ variant_id, sku, product_title, price_ttc, payout_ht }], from, to }
 //   ca      = CA TTC retail (VENTES TOTALES Choose)
 //   reverse = ce que Choose reverse à Mōom (colonne « Prix Achat HT » ≈ Total facturé) = CA − commission Choose
 //   cogs    = coût produit Mōom estimé depuis Shopify (best-effort, par SKU puis token de nom)
@@ -129,6 +130,23 @@ export async function POST(req: NextRequest) {
     if (d.length >= 10 && r['Référence']) dateByRef.set(r['Référence'], d)
   }
 
+  // Grille de prix par variante Shopify (prix unitaires), pour reconstituer le CA
+  // des commandes Choose à 0 € dans Shopify. Dates de la vente (jj/mm/aaaa → ISO).
+  const priceByVariant = new Map<string, { variant_id: string; sku: string; product_title: string; price_ttc: number; payout_ht: number }>()
+  const isoDays: string[] = []
+  for (const r of rows) {
+    const d = (r['Commandé le'] ?? '').trim() || dateByRef.get(r['Référence'] ?? '') || ''
+    if (d.length >= 10) isoDays.push(`${d.slice(6, 10)}-${d.slice(3, 5)}-${d.slice(0, 2)}`)
+    const vid = (r['shopifyVariantId'] ?? '').trim()
+    const qty = num(r['Quantité']) || 1
+    const ttc = num(r['Prix (TTC €)']) / qty, payout = num(r['Prix Achat (HT €)']) / qty
+    if (/^\d+$/.test(vid) && payout > 0) {
+      priceByVariant.set(vid, { variant_id: vid, sku: (r['SKU'] ?? '').trim(), product_title: (r['Produit'] ?? '').trim(),
+        price_ttc: Math.round(ttc * 100) / 100, payout_ht: Math.round(payout * 100) / 100 })
+    }
+  }
+  isoDays.sort()
+
   type Agg = { ca: number; reverse: number; cogs: number; matched: number; total: number; orders: Set<string>; products: number; unmatched: Map<string, number> }
   const byMonth = new Map<string, Agg>()
 
@@ -172,5 +190,10 @@ export async function POST(req: NextRequest) {
     unmatched:     [...a.unmatched.entries()].map(([product, qty]) => ({ product, qty })),
   }))
 
-  return NextResponse.json({ months })
+  return NextResponse.json({
+    months,
+    prices: [...priceByVariant.values()],
+    from: isoDays[0] ?? null,
+    to:   isoDays[isoDays.length - 1] ?? null,
+  })
 }

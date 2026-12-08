@@ -51,13 +51,13 @@ export async function GET(req: NextRequest) {
   const from = `${year - 1}-01-01`, to = `${year}-12-31`
   const admin = createAdminClient()
 
-  type Snap = { brand: string; date: string; total_sales: number | null; cogs: number | null; order_count: number | null }
+  type Snap = { brand: string; date: string; total_sales: number | null; cogs: number | null; order_count: number | null; private_sales_ca: number | null }
   type Ad   = { brand: string; date: string; spend: number | null }
-  type Supp = { brand: string; month: string; amount: number | null }
+  type Supp = { brand: string; month: string; amount: number | null; source: string | null }
   const [snaps, ads, supp] = await Promise.all([
-    fetchAll<Snap>((a, b) => admin.from('daily_snapshots').select('brand, date, total_sales, cogs, order_count').gte('date', from).lte('date', to).order('date').range(a, b)),
+    fetchAll<Snap>((a, b) => admin.from('daily_snapshots').select('brand, date, total_sales, cogs, order_count, private_sales_ca').gte('date', from).lte('date', to).order('date').range(a, b)),
     fetchAll<Ad>((a, b) => admin.from('ad_spends').select('brand, date, spend').gte('date', from).lte('date', to).order('date').range(a, b)),
-    fetchAll<Supp>((a, b) => admin.from('supplementary_revenue').select('brand, month, amount').gte('month', from).lte('month', to).range(a, b)),
+    fetchAll<Supp>((a, b) => admin.from('supplementary_revenue').select('brand, month, amount, source').gte('month', from).lte('month', to).range(a, b)),
   ])
 
   // Agrégats bruts par marque × année × mois (sales, cogs) avant la règle de marge
@@ -79,7 +79,14 @@ export async function GET(req: NextRequest) {
     if (isPrevMtd(a.date)) cell(mtd, a.brand).ads += a.spend ?? 0
   }
   // Ventes privées : montant mensuel, compté en entier dans son mois
-  for (const v of supp) cell(grid, `${v.brand}|${v.month.slice(0, 4)}|${Number(v.month.slice(5, 7))}`).supp += v.amount ?? 0
+  // Ventes privées Choose calculées jour par jour (daily_snapshots.private_sales_ca) ;
+  // un mois ainsi calculé ignore sa ligne manuelle Choose (pas de doublon).
+  const psMonths = new Set<string>()
+  for (const s of snaps) if (Number(s.private_sales_ca) > 0) {
+    psMonths.add(`${s.brand}|${s.date.slice(0, 7)}`)
+    cell(grid, `${s.brand}|${s.date.slice(0, 4)}|${Number(s.date.slice(5, 7))}`).supp += Number(s.private_sales_ca)
+  }
+  for (const v of supp.filter(x => !(/choose/i.test(x.source ?? '') && psMonths.has(`${x.brand}|${x.month.slice(0, 7)}`)))) cell(grid, `${v.brand}|${v.month.slice(0, 4)}|${Number(v.month.slice(5, 7))}`).supp += v.amount ?? 0
 
   const finalize = (brand: Brand, r: Raw | undefined): GroupeMonth => {
     if (!r) return empty()

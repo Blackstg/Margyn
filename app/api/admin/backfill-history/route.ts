@@ -5,6 +5,7 @@ import {
   fetchProducts,
   computeMetrics,
   loadSteeroCosts,
+  loadPrivateSalePrices,
   normalizeProducts,
   normalizeVariants,
   aggregateProductSales,
@@ -117,10 +118,11 @@ export async function GET(req: NextRequest) {
   }> = []
 
   const steeroCosts = await loadSteeroCosts(supabase, brand)
+  const privatePrices = await loadPrivateSalePrices(supabase, brand)
   for (const chunk of chunks) {
     try {
       const orders  = await fetchOrders(store, chunk.from, chunk.to)
-      const metrics = await computeMetrics(store, orders, products, shippingRate, steeroCosts)
+      const metrics = await computeMetrics(store, orders, products, shippingRate, steeroCosts, privatePrices)
 
       // Upsert daily_snapshots (overwrites existing rows for these dates)
       if (metrics.length > 0) {
