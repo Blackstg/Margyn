@@ -971,8 +971,14 @@ async function fetchAnnualData(brand: Brand, year: number): Promise<MonthPoint[]
       ? totalFulfillment
       : Math.round(shippingRate * d.order_count)
     const transaction_fees = Math.round(caHT * feeRate)
-    const net_margin = grossProfitHT - d.marketing - fulfillment - transaction_fees - fixed.app - fixed.other
     const isFuture = year > currentYear || (year === currentYear && month > currentMonth)
+    // Charges fixes (salaires, apps…) : aucune avant le lancement de la boutique (mois
+    // sans vente ni pub — ex. 2025 pour une marque récente), et au prorata des jours
+    // écoulés pour le mois en cours, comme les KPI « Ce mois » (sinon KPI ≠ graphique).
+    const active    = d.ca !== 0 || d.order_count > 0 || d.marketing > 0
+    const isCurrent = year === currentYear && month === currentMonth
+    const fixedRatio = !active || isFuture ? 0 : isCurrent ? Math.max(1, today.getDate() - 1) / 30.44 : 1
+    const net_margin = grossProfitHT - d.marketing - fulfillment - transaction_fees - (fixed.app + fixed.other) * fixedRatio
     return { month, label: LABELS[i], ca: d.ca, net_margin: Math.round(net_margin), isFuture, ca_prev: 0, net_margin_prev: 0 }
   })
 }

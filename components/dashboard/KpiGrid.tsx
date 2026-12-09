@@ -419,10 +419,10 @@ export default function KpiGrid({ current, previous, loading, brand, sparklines 
           note={!fulfillmentIsUnconfigured && c.order_count > 0 && !c.fulfillment_note ? `${fmtEur(fulfillmentPerOrder)}/cmd` : undefined}
           detail={c.fulfillment_note}
           isEmpty={fulfillmentIsUnconfigured}
-          unconfiguredHref={fulfillmentIsUnconfigured ? '/settings' : undefined}
+          unconfiguredHref={fulfillmentIsUnconfigured ? `/${brand}/settings` : undefined}
           tooltip={fulfillmentTooltip}
         />
-        <KpiCard label="Apps Shopify"    value={c.app_charges}      formatted={fmtEur(c.app_charges)}   prevValue={p.app_charges}      loading={loading} inverse isEmpty />
+        <KpiCard label="Apps Shopify"    value={c.app_charges}      formatted={fmtEur(c.app_charges)}   prevValue={p.app_charges}      loading={loading} inverse isEmpty unconfiguredHref={`/${brand}/settings`} />
         <KpiCard
           label="Op. Expenses"
           value={c.op_expenses}
@@ -431,6 +431,7 @@ export default function KpiGrid({ current, previous, loading, brand, sparklines 
           loading={loading}
           inverse
           isEmpty
+          unconfiguredHref={`/${brand}/settings`}
           tooltip={(c.salaires ?? 0) > 0 || (c.charges_infra ?? 0) > 0 ? [
             (c.salaires ?? 0) > 0      ? `Salaires        ${fmtEur(c.salaires!)}` : null,
             (c.charges_infra ?? 0) > 0 ? `Loyers/crédits  ${fmtEur(c.charges_infra!)}` : null,

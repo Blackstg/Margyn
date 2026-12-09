@@ -1004,7 +1004,7 @@ function TrackingSettingsSection({ brand }: { brand: BrandTab }) {
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 type FixedKey = 'bowaTeam' | 'bowaInfra' | 'bowaFulfillmentFixed'
-type AppKey   = 'bowaApp' | 'moomTeam' | 'moomApp' | 'kromTeam' | 'kromApp'
+type AppKey   = 'bowaApp' | 'moomTeam' | 'moomApp' | 'kromTeam' | 'kromApp' | 'yoneTeam' | 'yoneApp'
 type AllKey   = FixedKey | AppKey
 
 export default function SettingsPage() {
@@ -1020,10 +1020,12 @@ export default function SettingsPage() {
     moomApp:             rowsFromDefaults(DEFAULT_MOOM_APPS),
     kromTeam:            rowsFromDefaults(DEFAULT_KROM_TEAM),
     kromApp:             rowsFromDefaults(DEFAULT_KROM_APPS),
+    yoneTeam:            [],
+    yoneApp:             [],
   })
   const [fixedSave, setFixedSave] = useState<Record<AllKey, SaveState>>({
     bowaTeam: 'idle', bowaInfra: 'idle', bowaFulfillmentFixed: 'idle',
-    bowaApp: 'idle', moomTeam: 'idle', moomApp: 'idle', kromTeam: 'idle', kromApp: 'idle',
+    bowaApp: 'idle', moomTeam: 'idle', moomApp: 'idle', kromTeam: 'idle', kromApp: 'idle', yoneTeam: 'idle', yoneApp: 'idle',
   })
 
   // ── Monthly variable charges (bowa only) ─────────────────────────────────
@@ -1070,6 +1072,8 @@ export default function SettingsPage() {
     const moomAppDb         = get('moom', 'app')
     const kromTeamDb        = get('krom', 'team')
     const kromAppDb         = get('krom', 'app')
+    const yoneTeamDb        = get('yone', 'team')
+    const yoneAppDb         = get('yone', 'app')
 
     setFixedRows((prev) => ({
       ...prev,
@@ -1081,6 +1085,8 @@ export default function SettingsPage() {
       moomApp:              moomAppDb.length         > 0 ? rowsFromDb(moomAppDb)         : rowsFromDefaults(DEFAULT_MOOM_APPS),
       kromTeam:             kromTeamDb.length        > 0 ? rowsFromDb(kromTeamDb)        : rowsFromDefaults(DEFAULT_KROM_TEAM),
       kromApp:              kromAppDb.length         > 0 ? rowsFromDb(kromAppDb)         : rowsFromDefaults(DEFAULT_KROM_APPS),
+      yoneTeam:             rowsFromDb(yoneTeamDb),
+      yoneApp:              rowsFromDb(yoneAppDb),
     }))
 
     if (shippingData) {
@@ -1320,6 +1326,8 @@ export default function SettingsPage() {
     ? totalOf(fixedRows.bowaTeam) + totalOf(fixedRows.bowaInfra) + totalOf(fixedRows.bowaFulfillmentFixed)
     : b === 'moom'
     ? totalOf(fixedRows.moomTeam) + totalOf(fixedRows.moomApp)
+    : b === 'yone'
+    ? totalOf(fixedRows.yoneTeam) + totalOf(fixedRows.yoneApp)
     : totalOf(fixedRows.kromTeam) + totalOf(fixedRows.kromApp)
 
   // ─── Render ───────────────────────────────────────────────────────────────
@@ -1460,6 +1468,29 @@ export default function SettingsPage() {
                   </div>
                 </div>
               </>
+            )}
+
+            {/* ── YONE SECTION ───────────────────────────────────────────── */}
+            {b === 'yone' && (
+              <div>
+                <p className="text-xs font-semibold text-[#6b6b63] uppercase tracking-wider mb-3">Charges fixes — reconduites chaque mois</p>
+                <div className="bg-white rounded-[20px] shadow-[0_2px_16px_rgba(0,0,0,0.06)] overflow-hidden">
+                  <FixedSubSection
+                    title="Salaires & prestataires"
+                    rows={fixedRows.yoneTeam}
+                    {...makeFixedHandlers('yoneTeam')}
+                    saveState={fixedSave.yoneTeam}
+                    onSave={() => saveFixed('yoneTeam', 'yone', 'team')}
+                  />
+                  <FixedSubSection
+                    title="Apps & outils"
+                    rows={fixedRows.yoneApp}
+                    {...makeFixedHandlers('yoneApp')}
+                    saveState={fixedSave.yoneApp}
+                    onSave={() => saveFixed('yoneApp', 'yone', 'app')}
+                  />
+                </div>
+              </div>
             )}
 
             {/* ── MOOM / KROM SECTION ────────────────────────────────────── */}
