@@ -12,7 +12,6 @@ import {
   Play, Image as ImageIcon, TrendingDown, AlertTriangle,
   ExternalLink, Sparkles,
 } from 'lucide-react'
-import AiInsights from '@/components/dashboard/AiInsights'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -885,24 +884,6 @@ function CreativesPage() {
     return { totalSpend, activeCount, weightedRoas, avgCtr, avgHook }
   }, [allAggs])
 
-  // AI context
-  const aiContext = useMemo(() => {
-    if (loading || filtered.length === 0) return null
-    const top5 = [...filtered].sort((a,b) => b.spend - a.spend).slice(0,5)
-    return [
-      `Marque: ${brand} | Période: ${period} | Créas analysées: ${filtered.length}`,
-      `Total spend: ${fmtEur(kpis.totalSpend)} | ROAS moyen: ${fmtRoas(kpis.weightedRoas)} | CTR moyen: ${fmtPct(kpis.avgCtr)}`,
-      `Hook rate moyen (vidéo): ${kpis.avgHook != null ? `${kpis.avgHook.toFixed(1)}%` : 'N/A'}`,
-      '',
-      'Top 5 créas:',
-      ...top5.map(a =>
-        `- ${a.creative.ad_name} | Format: ${a.creative.format} | Spend: ${fmtEur(a.spend)} | ROAS: ${fmtRoas(a.roas)} | CTR: ${fmtPct(a.ctr)}${a.hook_rate != null ? ` | Hook: ${a.hook_rate.toFixed(1)}%` : ''}${a.fatigue ? ' ⚠ FATIGUE' : ''}`
-      ),
-      '',
-      `Formats: image=${allAggs.filter(a=>a.creative.format==='image'&&a.spend>0).length} vidéo=${allAggs.filter(a=>a.creative.format==='video'&&a.spend>0).length} carousel=${allAggs.filter(a=>a.creative.format==='carousel'&&a.spend>0).length}`,
-      `Créas en fatigue: ${allAggs.filter(a=>a.fatigue).length}`,
-    ].join('\n')
-  }, [loading, filtered, kpis, brand, period, allAggs])
 
   const periodTabs: { id: Period; label: string }[] = [
     { id: '7j',   label: '7 j'    },
@@ -947,8 +928,6 @@ function CreativesPage() {
           <KpiCard label="Hook rate vidéo" value={loading ? '…' : (kpis.avgHook != null ? `${kpis.avgHook.toFixed(1)}%` : '—')} loading={loading} />
         </div>
 
-        {/* AI Insights */}
-        <AiInsights type="creatives" brand={brand} context={aiContext} />
 
         {/* Filters */}
         <div className="flex flex-wrap gap-2 items-center">

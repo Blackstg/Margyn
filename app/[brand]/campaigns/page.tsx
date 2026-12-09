@@ -3,11 +3,10 @@
 export const dynamic = 'force-dynamic'
 
 import { Suspense } from 'react'
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { useSearchParams, useRouter, usePathname } from 'next/navigation'
 import { createBrowserClient } from '@supabase/auth-helpers-nextjs'
 import CampaignsTable, { type CampaignAgg } from '@/components/dashboard/CampaignsTable'
-import AiInsights from '@/components/dashboard/AiInsights'
 import { useBrand, type Brand } from '@/context/BrandContext'
 
 // ─── Supabase ─────────────────────────────────────────────────────────────────
@@ -116,17 +115,6 @@ function CampaignsPage() {
   const [campaigns, setCampaigns] = useState<CampaignAgg[]>([])
   const [loading, setLoading]    = useState(true)
 
-  const aiContext = useMemo(() => {
-    if (loading || campaigns.length === 0) return null
-    const sorted = [...campaigns].sort((a, b) => (b.spend ?? 0) - (a.spend ?? 0)).slice(0, 10)
-    const lines = sorted.map((c) =>
-      `${c.name} (${c.platform}) — dépense: ${c.spend.toFixed(0)}€, ROAS: ${c.roas?.toFixed(2) ?? 'N/A'}, conversions: ${c.conversions}, statut: ${c.status}`
-    ).join('\n')
-    const totalSpend = campaigns.reduce((s, c) => s + c.spend, 0)
-    const totalConv  = campaigns.reduce((s, c) => s + c.conversions, 0)
-    const avgRoas    = totalSpend > 0 ? (campaigns.reduce((s, c) => s + c.revenue, 0) / totalSpend).toFixed(2) : 'N/A'
-    return `Marque: ${brand} | Période: ${period}\nTotal dépense: ${totalSpend.toFixed(0)}€ | ROAS moyen: ${avgRoas} | Conversions totales: ${totalConv}\n\nCampagnes:\n${lines}`
-  }, [campaigns, loading, brand, period])
 
   function setPeriod(p: Period) {
     setPeriodState(p)
@@ -180,8 +168,6 @@ function CampaignsPage() {
           </div>
         </div>
 
-        {/* AI Insights */}
-        <AiInsights type="campaigns" brand={brand} context={aiContext} />
 
         {/* Table */}
         <CampaignsTable data={campaigns} loading={loading} />

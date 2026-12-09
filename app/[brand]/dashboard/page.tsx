@@ -3,7 +3,7 @@
 export const dynamic = 'force-dynamic'
 
 import { Suspense } from 'react'
-import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useSearchParams, useRouter, usePathname } from 'next/navigation'
 import { createBrowserClient } from '@supabase/auth-helpers-nextjs'
 import SnapshotBanner, { type SnapshotData } from '@/components/dashboard/SnapshotBanner'
@@ -14,7 +14,6 @@ import AdPanel from '@/components/dashboard/AdPanel'
 import ProductsView, { type BestSeller, type InventoryItem } from '@/components/dashboard/ProductsView'
 import StockValuationPanel, { type StockValuation, type StockValItem } from '@/components/dashboard/StockValuationPanel'
 import AnnualChart, { type MonthPoint } from '@/components/dashboard/AnnualChart'
-import AiInsights from '@/components/dashboard/AiInsights'
 import { useBrand, type Brand } from '@/context/BrandContext'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1256,21 +1255,6 @@ function DashboardPage() {
     ? new Date(selectedMonth + '-01').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
     : { '7j': '7 jours', '30j': '30 jours', mois: 'Ce mois' }[period]
 
-  const aiContext = useMemo(() => {
-    if (!current || loading) return null
-    const totalSpend = spendBreakdown.reduce((s, p) => s + p.spend, 0)
-    const totalRevenue = spendBreakdown.reduce((s, p) => s + p.revenue, 0)
-    const roas = totalSpend > 0 ? (totalRevenue / totalSpend).toFixed(2) : 'N/A'
-    const topSellers = bestSellers.slice(0, 5).map((b) => `${b.title} (${b.quantity} ventes, ${b.revenue.toFixed(0)}€)`).join(', ')
-    const lowStock = inventory.filter((i) => i.stock_quantity < 20 && !exclusions.includes(i.title)).slice(0, 5).map((i) => `${i.title} (stock: ${i.stock_quantity})`).join(', ')
-    const platformSummary = spendBreakdown.map((p) => `${p.platform}: ${p.spend.toFixed(0)}€ dépensés, ROAS ${p.spend > 0 ? (p.revenue / p.spend).toFixed(2) : '0'}`).join(' | ')
-    return `Marque: ${brand} | Période: ${periodLabel}
-CA: ${current.total_sales.toFixed(0)}€ | Commandes: ${current.order_count} | Marge brute: ${current.gross_profit.toFixed(0)}€
-Dépense pub totale: ${totalSpend.toFixed(0)}€ | ROAS global: ${roas}
-Plateformes: ${platformSummary || 'Aucune'}
-Top produits: ${topSellers || 'Aucun'}
-Stock faible (<20 unités): ${lowStock || 'Aucun'}`
-  }, [current, loading, spendBreakdown, bestSellers, inventory, exclusions, brand, periodLabel])
 
   const unauthorizedError = searchParams.get('error') === 'unauthorized'
 
@@ -1338,7 +1322,7 @@ Stock faible (<20 unités): ${lowStock || 'Aucun'}`
         </div>
 
         {/* Two-column layout: main content + AI sidebar */}
-        <div className="grid grid-cols-1 xl:grid-cols-[1fr_280px] gap-5 items-start">
+        <div className="grid grid-cols-1 gap-5 items-start">
           {/* Main content column */}
           <div className="space-y-4 sm:space-y-5 min-w-0">
             {/* Yesterday snapshot */}
@@ -1389,10 +1373,6 @@ Stock faible (<20 unités): ${lowStock || 'Aucun'}`
             />
           </div>
 
-          {/* Sticky AI sidebar */}
-          <div className="xl:sticky xl:top-5">
-            <AiInsights type="dashboard" brand={brand} context={aiContext} />
-          </div>
         </div>
       </main>
     </div>

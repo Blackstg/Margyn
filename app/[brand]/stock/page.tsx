@@ -67,7 +67,7 @@ function AnalyseSection({ items, history }: { items: ReconciliationItem[]; histo
 
   return (
     <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] p-5 space-y-4">
-      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#aeb0c9]">Analyse Steero AI</p>
+      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#aeb0c9]">Analyse des écarts</p>
 
       <div className="grid grid-cols-3 gap-3">
         <div className="bg-[#f8f7f5] rounded-xl p-3 text-center">

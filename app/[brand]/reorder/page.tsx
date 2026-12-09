@@ -4,7 +4,6 @@
 // enregistre la commande, suivi des commandes en cours et réceptions détectées.
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { Download, Search, Package, ChevronDown, ClipboardList, X, GripVertical, Plus, Check, Settings2, AlertTriangle, ListPlus, Copy, Clock, PencilLine } from 'lucide-react'
-import AiInsights from '@/components/dashboard/AiInsights'
 import { useBrand } from '@/context/BrandContext'
 import { computeReorder, type ReorderInputs, type ReorderRow } from '@/lib/reorder/compute'
 import { addDays, daysBetween, leadDays, targetDays, triggerDays, type ReorderSettings, type VariantStatus } from '@/lib/reorder/plan'
@@ -204,11 +203,6 @@ export default function ReapproPage() {
         r.plan.suggested || '', GROUPS.find((g) => g.statuses.includes(r.plan.status))?.title ?? '']))
   }
 
-  const aiContext = useMemo(() => {
-    if (!rows.length) return null
-    const lines = toOrder.slice(0, 10).map((r) => `${r.title}${r.variantTitle ? ` — ${r.variantTitle}` : ''}: stock ${r.stock}, ${dec(r.velocity.daily, 2)}/j, rupture ${fmtDay(r.plan.ruptureOn, true)}, commander ${r.plan.suggested}`)
-    return `Marque: ${brandLabel} | Réapprovisionnement\n${toOrder.length} variantes à commander, ${urgent.length} en retard sur la date limite\n\n${lines.join('\n') || 'Aucune'}`
-  }, [rows.length, toOrder, urgent.length, brandLabel])
 
   // ── Rendu ─────────────────────────────────────────────────────────────────
   if (error) return <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8"><p className={`${CARD} p-4 text-sm text-[#c7293a]`}>{error}</p></div>
@@ -425,7 +419,6 @@ export default function ReapproPage() {
           })}
         </section>
 
-        <AiInsights type="reapprovisionnement" brand={brand} context={aiContext} />
       </main>
 
       {/* ── Panneau Bon de commande ──────────────────────────────────────── */}
