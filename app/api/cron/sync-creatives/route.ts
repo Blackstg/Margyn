@@ -7,6 +7,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { metaCreds } from '@/lib/tenant/integrations'
 
 export const maxDuration = 300
 export const dynamic = 'force-dynamic'
@@ -21,23 +22,23 @@ interface StoreConfig {
   brand: string
 }
 
-const STORES: StoreConfig[] = [
-  {
-    adAccountId: process.env.META_BOWA_AD_ACCOUNT_ID!,
-    accessToken:  process.env.META_BOWA_ACCESS_TOKEN!,
-    brand:        'bowa',
-  },
-  {
-    adAccountId: process.env.META_MOOM_AD_ACCOUNT_ID!,
-    accessToken:  process.env.META_MOOM_ACCESS_TOKEN!,
-    brand:        'moom',
-  },
-  {
-    adAccountId: process.env.META_KROM_AD_ACCOUNT_ID!,
-    accessToken:  process.env.META_KROM_ACCESS_TOKEN!,
-    brand:        'krom',
-  },
-]
+// Marques synchronisées. La config (token + compte pub) vient de `tenant_integrations`
+// (repli env META_<BRAND>_*) via metaCreds — comme ça les marques branchées en base
+// (ex. Yone, onboardée sans variables d'env) sont prises en compte automatiquement.
+const SYNC_BRANDS = ['bowa', 'moom', 'krom', 'yone']
+
+async function buildStores(): Promise<StoreConfig[]> {
+  const stores: StoreConfig[] = []
+  for (const brand of SYNC_BRANDS) {
+    const { token, adAccount } = await metaCreds(brand)
+    if (!token || !adAccount) {
+      console.warn(`[${brand}] sync-creatives: config Meta absente (token/compte) → ignorée`)
+      continue
+    }
+    stores.push({ brand, accessToken: token, adAccountId: adAccount })
+  }
+  return stores
+}
 
 // ─── Meta raw types ────────────────────────────────────────────────────────────
 
@@ -179,7 +180,8 @@ export async function POST(req: NextRequest) {
   const dateTo    = searchParams.get('to')   ?? fmtDate(today)
   const brandFilter = searchParams.get('brand')
 
-  const stores = brandFilter ? STORES.filter(s => s.brand === brandFilter) : STORES
+  const allStores = await buildStores()
+  const stores = brandFilter ? allStores.filter(s => s.brand === brandFilter) : allStores
   const supabase = getSupabase()
   const results: Record<string, { ads?: number; stats?: number; error?: string }> = {}
 

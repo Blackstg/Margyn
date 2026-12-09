@@ -51,10 +51,13 @@ export async function GET(req: NextRequest) {
     // 1. Toutes les ad_creatives pour cette brand (paginé, pas de limite)
     const creatives = await fetchAll(
       'ad_creatives',
+      // NB : pas de .order() ici. Un SELECT * + ORDER BY first_seen_at + LIMIT déclenche
+      // un plan "top-N heapsort" qui, quand toutes les lignes d'une marque partagent le
+      // MÊME first_seen_at (ex. Yone, 59 lignes insérées dans un seul batch → timestamp
+      // identique à la µs), renvoyait 0 ligne. Le tri se fait de toute façon côté page.
       (sb, f, t) => sb.from('ad_creatives')
         .select('*')
         .in('brand', brand === 'all' ? ['bowa', 'moom', 'krom', 'yone'] : [brand])
-        .order('first_seen_at', { ascending: false })
         .range(f, t) as unknown as Promise<{ data: unknown[] | null; error: unknown }>,
       admin
     )
