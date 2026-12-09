@@ -118,17 +118,23 @@ async function metaGetAll<T>(
 
 // ─── Purchase action types ────────────────────────────────────────────────────
 
-const PURCHASE_TYPES = new Set([
+// Meta renvoie LA MÊME vente sous plusieurs action_types (omni_purchase = agrégat
+// dédoublonné pixel + app + boutique Meta ; purchase ; offsite_conversion.fb_pixel_purchase…).
+// Les ADDITIONNER comptait chaque achat 2 à 3 fois (Yone : conversions toujours ×3,
+// ROAS Meta 4,9 au lieu de 1,6). On prend UN seul type, par ordre de priorité.
+const PURCHASE_TYPES_PRIORITY = [
+  'omni_purchase',
+  'purchase',
   'offsite_conversion.fb_pixel_purchase',
   'onsite_conversion.purchase',
-  'purchase',
-  'omni_purchase',
-])
+]
 
 function sumPurchaseActions(actions: MetaAction[] = []): number {
-  return actions
-    .filter((a) => PURCHASE_TYPES.has(a.action_type))
-    .reduce((s, a) => s + parseFloat(a.value ?? '0'), 0)
+  for (const type of PURCHASE_TYPES_PRIORITY) {
+    const rows = actions.filter((a) => a.action_type === type)
+    if (rows.length) return rows.reduce((s, a) => s + parseFloat(a.value ?? '0'), 0)
+  }
+  return 0
 }
 
 // ─── fetchCampaigns ───────────────────────────────────────────────────────────
