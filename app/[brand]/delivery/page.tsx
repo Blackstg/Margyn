@@ -327,7 +327,8 @@ function DeliveryPageInner() {
         ? [...base, 'shopify']
         : base
       // « Tournées auto » (test) et Stats : comptes ayant accès au Planificateur
-      const withStats: DeliveryView[] = base.includes('planificateur')
+      // (un compte livreur à qui on ouvre le Planificateur — ex. Terence — n'a ni Stats ni Tournées auto)
+      const withStats: DeliveryView[] = base.includes('planificateur') && role !== 'delivery'
         ? [...withShopify.flatMap((v): DeliveryView[] => v === 'planificateur' ? [v, 'auto'] : [v]), 'stats']
         : withShopify
       setAllowedViews(withStats)
