@@ -22,9 +22,18 @@ function parseJsonSafe<T>(raw: string): T {
 }
 
 // Persona par marque (nom + description) injectée dans les prompts.
+// Source : profil.description_marque de sav-audit/playbook_<marque>.json (en
+// attendant la base par marque, étape 3 du plan de refonte). Mōom n'a jamais
+// vendu de cosmétiques : l'ancienne description faussait les réponses.
 export const BRAND_PROFILE: Record<SavBrand, { name: string; description: string }> = {
-  moom: { name: 'Mōom', description: 'cosmétiques naturels français haut de gamme' },
-  bowa: { name: 'Bowa', description: 'Bowa Concept (marque française)' },
+  moom: {
+    name: 'Mōom Paris',
+    description: 'sacs et accessoires pour jeunes parents : sacs à langer MumExplorer™ et MumEssential™, porte-bébé CaryExplorer™, écharpes de portage, tapis à langer MatExplorer™, attaches poussette',
+  },
+  bowa: {
+    name: 'Bowa Concept',
+    description: 'panneaux muraux décoratifs et acoustiques (Akupanel™ intérieur, Extpanel™ extérieur), feuilles de pierre Stonepanel™, tasseaux et angles de finition, bandes LED Stripled™, étagères, colle et visserie ; marque basée à Bordeaux, vente en ligne uniquement',
+  },
 }
 
 // ─── Rules loader ─────────────────────────────────────────────────────────────
@@ -341,7 +350,7 @@ export async function generateReply(
       })
       catalogBlock = `\nProduits trouvés dans le catalogue ${bp.name} pouvant correspondre à la demande du client :\n${lines.join('\n')}\n`
     } else {
-      catalogBlock = '\nAucun produit trouvé dans le catalogue ${bp.name} pour cette demande — ne pas inventer de prix.\n'
+      catalogBlock = `\nAucun produit trouvé dans le catalogue ${bp.name} pour cette demande — ne pas inventer de prix.\n`
     }
   }
 
@@ -395,7 +404,7 @@ export async function generateReply(
 
     priorHistory = priorComments.length > 0
       ? priorComments.map(c => {
-          const role = c.author_type === 'client' ? 'Client' : 'Agent Mōom'
+          const role = c.author_type === 'client' ? 'Client' : `Agent ${bp.name}`
           const date = new Date(c.created_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })
           return `[${role} — ${date}]\n${c.body.slice(0, 600)}`
         }).join('\n\n')

@@ -36,7 +36,7 @@ export type KromCategory =
   | 'modification_commande'
   | 'question_produit'
   | 'partenariat'
-  | 'question_technique'   // Krom-specific: questions sur la filtration, installation, entretien
+  | 'question_technique'   // Krom-specific: installation, utilisation, entretien de la machine
   | 'autre'
 
 export type ReplyAction = 'auto_reply' | 'escalate'
@@ -69,9 +69,9 @@ const CAT_DESCRIPTIONS: Record<KromCategory, string> = {
   retour_remboursement: 'Demande de retour, échange ou remboursement',
   produit_defectueux:   'Produit reçu endommagé ou ne fonctionnant pas',
   modification_commande:'Demande de modification ou annulation de commande',
-  question_produit:     'Question sur les produits Krom (carafe, cartouche, accessoires)',
+  question_produit:     'Question sur les produits Krom (machines Sparkle®, bouteilles, accessoires)',
   partenariat:          'Demande de collaboration, partenariat ou affiliation',
-  question_technique:   'Question sur l\'installation, l\'entretien, la filtration ou la durée de vie des cartouches',
+  question_technique:   'Question sur l\'installation, l\'utilisation ou l\'entretien d\'une machine Krom ou de ses bouteilles',
   autre:                'Tout autre sujet',
 }
 
@@ -85,7 +85,7 @@ export async function classifyEmail(
     .map(([k, v]) => `- ${k}: ${v}`)
     .join('\n')
 
-  const prompt = `Tu es un assistant de classification SAV pour Krom Water, une marque française de carafes filtrantes et de purification d'eau.
+  const prompt = `Tu es un assistant de classification SAV pour Krom Water, une marque française de machines à eau pétillante (Sparkle®, Sparkle® Pro) et de bouteilles.
 
 Catégories disponibles :
 ${categoriesList}
@@ -177,7 +177,7 @@ export async function generateReply(
   // Detect Zipchat transcript — body contains "Client:" / "Zipchat AI:" markers
   const isZipchat = body.includes('Zipchat AI:') || body.includes('Client:') && body.includes('\n\nZipchat')
 
-  const prompt = `Tu es un agent SAV pour Krom Water, une marque française de carafes filtrantes et systèmes de purification d'eau haut de gamme.
+  const prompt = `Tu es un agent SAV pour Krom Water, une marque française de machines à eau pétillante (Sparkle®, Sparkle® Pro) et de bouteilles.
 Ton objectif : rédiger la meilleure réponse possible au dernier message du client.
 Langue : français. Ton : professionnel, chaleureux, pédagogue (les questions techniques sont fréquentes).
 
@@ -217,7 +217,7 @@ Contraintes :
 - Si une info manque (ex. dimensions, caractéristiques) → indiquer que tu vas vérifier et revenir rapidement, ne PAS inventer de chiffres
 - Toujours commencer par "Bonjour," (pas de prénom, on ne le connaît pas)
 - Pas de placeholders comme [NOM]
-- Pour les questions techniques : expliquer clairement et simplement (durée cartouche, installation, entretien)
+- Pour les questions techniques : expliquer clairement et simplement (installation, utilisation, entretien)
 - Longueur : 2 à 5 paragraphes selon la complexité
 ${isZipchat ? '- Commencer l\'email en faisant référence au chat ("Suite à votre échange sur notre chat..." ou similaire)' : ''}
 ${category === 'question_technique'
