@@ -58,7 +58,7 @@ function OrderCard({ o, today, act }: { o: ReorderOrder; today: string; act: Act
     <div className={`${CARD} p-4 space-y-3`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <p className="text-sm font-semibold text-[#1a1a2e]">Commande du {fmtDay(o.orderedOn, true)}</p>
+          <p className="text-sm font-semibold text-[#1a1a2e]">Commande du {fmtDay(o.orderedOn, true)}{o.supplier && <span className="font-normal text-[#6b6b63]">, {o.supplier}</span>}</p>
           <p className="text-[11px] text-[#9b9b93]">
             {o.lines.length} {plural(o.lines.length, 'référence', 'références')}, {int(units)} unités, {eur0(o.totalCost)}
             {received > 0 && <>, {int(received)} déjà reçues</>}

@@ -36,6 +36,9 @@ const GROUPS: { key: string; title: string; statuses: VariantStatus[]; hint?: st
 ]
 
 interface CartItem { id: string; qty: number }
+// Bon de commande en brouillon, enregistré en base (un par fournisseur).
+interface Draft { id: string; supplier: string; items: CartItem[] }
+const newDraft = (supplier = ''): Draft => ({ id: crypto.randomUUID(), supplier, items: [] })
 
 function Thumb({ src, alt }: { src: string | null; alt: string }) {
   return src
@@ -55,6 +58,9 @@ export default function ReapproPage() {
   const [saving, setSaving] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
 
+  const draftsLoaded = useRef(false)
+  const [drafts, setDrafts] = useState<Draft[]>([])
+  const [activeDraft, setActiveDraft] = useState(0)
   const load = useCallback(async () => {
     try {
       const r = await fetch(`/api/reorder?brand=${brand}`, { cache: 'no-store' })
@@ -63,10 +69,18 @@ export default function ReapproPage() {
       setError(null)
       setInputs(j as ReorderInputs)
       setDraft((d) => d ?? (j as ReorderInputs).settings)
+      // Brouillons : chargés une seule fois (les rechargements suivants n'écrasent pas la saisie en cours).
+      if (!draftsLoaded.current) {
+        draftsLoaded.current = true
+        const ds = ((j.drafts ?? []) as { id: string; supplier: string; lines: CartItem[] }[])
+          .map((d) => ({ id: d.id, supplier: d.supplier ?? '', items: Array.isArray(d.lines) ? d.lines : [] }))
+        setDrafts(ds.length ? ds : [newDraft()])
+        setActiveDraft(0)
+      }
     } catch { setError('Chargement impossible') }
   }, [brand])
 
-  useEffect(() => { setInputs(null); setDraft(null); load() }, [load])
+  useEffect(() => { setInputs(null); setDraft(null); draftsLoaded.current = false; setDrafts([]); load() }, [load])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3500); return () => clearTimeout(t) }, [toast])
 
   const act = useCallback(async (body: Record<string, unknown>): Promise<boolean> => {
@@ -120,22 +134,88 @@ export default function ReapproPage() {
 
   // ── Bon de commande ──────────────────────────────────────────────────────
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const [cartItems, setCartItems] = useState<CartItem[]>([])
   const [message, setMessage] = useState<string | null>(null)
   const [validating, setValidating] = useState(false)
-  const cartSet = useMemo(() => new Set(cartItems.map((c) => c.id)), [cartItems])
+  const active = Math.min(activeDraft, Math.max(0, drafts.length - 1))
+  const current: Draft | undefined = drafts[active]
+  const cartItems = useMemo(() => current?.items ?? [], [current])
+  const cartSet = useMemo(() => new Set(drafts.flatMap((d) => d.items.map((c) => c.id))), [drafts])
+  const totalLines = drafts.reduce((a, d) => a + d.items.length, 0)
 
-  function addToCart(r: ReorderRow) {
-    if (cartSet.has(r.id)) return
-    setCartItems((prev) => [...prev, { id: r.id, qty: r.plan.suggested > 0 ? r.plan.suggested : 1 }])
+  // Enregistrement automatique (800 ms après la dernière modif) des brouillons modifiés.
+  const dirtyDrafts = useRef(new Set<string>())
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
+  const touch = (id: string) => { dirtyDrafts.current.add(id); setSaveState('saving') }
+  useEffect(() => {
+    if (!dirtyDrafts.current.size) return
+    const t = setTimeout(async () => {
+      const ids = Array.from(dirtyDrafts.current)
+      dirtyDrafts.current.clear()
+      const res = await Promise.all(drafts.filter((d) => ids.includes(d.id)).map((d) =>
+        fetch(`/api/reorder?brand=${brand}`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'save_draft', id: d.id, supplier: d.supplier, lines: d.items }) }).then((r) => r.ok, () => false)))
+      if (res.every(Boolean)) setSaveState('saved')
+      else { ids.forEach((id) => dirtyDrafts.current.add(id)); setSaveState('error') }
+    }, 800)
+    return () => clearTimeout(t)
+  }, [drafts, brand])
+
+  // Quitter la page juste après une modif : envoi immédiat de ce qui reste à enregistrer.
+  const draftsRef = useRef(drafts)
+  draftsRef.current = drafts
+  useEffect(() => {
+    const flush = () => {
+      if (!dirtyDrafts.current.size) return
+      for (const d of draftsRef.current.filter((x) => dirtyDrafts.current.has(x.id))) {
+        fetch(`/api/reorder?brand=${brand}`, { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'save_draft', id: d.id, supplier: d.supplier, lines: d.items }) }).catch(() => {})
+      }
+      dirtyDrafts.current.clear()
+    }
+    window.addEventListener('pagehide', flush)
+    return () => { window.removeEventListener('pagehide', flush); flush() }
+  }, [brand])
+
+  const updateDraft = (i: number, fn: (d: Draft) => Draft) => {
+    if (!drafts[i]) return
+    touch(drafts[i].id)
+    setDrafts((ds) => ds.map((d, j) => (j === i ? fn(d) : d)))
+  }
+  const setCartItems = (fn: (items: CartItem[]) => CartItem[]) => updateDraft(active, (d) => ({ ...d, items: fn(d.items) }))
+
+  // Brouillon cible d'une variante : celui qui contient déjà ce produit (même fournisseur), sinon l'actif.
+  function targetDraft(ds: Draft[], r: ReorderRow): number {
+    const i = ds.findIndex((d) => d.items.some((c) => rowMap.get(c.id)?.productId === r.productId))
+    return i >= 0 ? i : Math.min(activeDraft, ds.length - 1)
+  }
+  function addRows(list: ReorderRow[], qty: (r: ReorderRow) => number) {
+    if (!drafts.length) return
+    let last = active
+    const next = drafts.map((d) => ({ ...d, items: [...d.items] }))
+    for (const r of list) {
+      if (cartSet.has(r.id)) continue
+      const i = targetDraft(next, r)
+      next[i].items.push({ id: r.id, qty: qty(r) })
+      touch(next[i].id)
+      last = i
+    }
+    setDrafts(next)
+    setActiveDraft(last)
     setSidebarOpen(true)
   }
-  function addAll() {
-    setCartItems((prev) => {
-      const have = new Set(prev.map((c) => c.id))
-      return [...prev, ...toOrder.filter((r) => !have.has(r.id)).map((r) => ({ id: r.id, qty: r.plan.suggested }))]
-    })
-    setSidebarOpen(true)
+  const addToCart = (r: ReorderRow) => addRows([r], (x) => (x.plan.suggested > 0 ? x.plan.suggested : 1))
+  const addAll = () => addRows(toOrder, (x) => x.plan.suggested)
+  function addDraft() {
+    setDrafts((ds) => [...ds, newDraft()])
+    setActiveDraft(drafts.length)
+  }
+  async function deleteDraft(i: number) {
+    const d = drafts[i]
+    if (!d) return
+    dirtyDrafts.current.delete(d.id)
+    setDrafts((ds) => { const next = ds.filter((_, j) => j !== i); return next.length ? next : [newDraft()] })
+    setActiveDraft(Math.max(0, i - 1))
+    await fetch(`/api/reorder?brand=${brand}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete_draft', id: d.id }) })
   }
   const removeFromCart = (id: string) => setCartItems((prev) => prev.filter((c) => c.id !== id))
   const setCartQty = (id: string, qty: number) => setCartItems((prev) => prev.map((c) => (c.id === id ? { ...c, qty: Math.max(0, qty) } : c)))
@@ -170,13 +250,17 @@ export default function ReapproPage() {
     if (!s || !poLines.length) return
     setValidating(true)
     const win = window.open('', '_blank', 'width=900,height=700')   // ouverte au clic, sinon bloquée
-    const ok = await act({ action: 'create_order', source: 'validated', orderedOn: today, lines: poLines.map((l) => ({ variantId: l.id, qty: l.qty })) })
+    const done = current
+    const ok = await act({ action: 'create_order', source: 'validated', orderedOn: today, supplier: done?.supplier ?? '', draftId: done?.id,
+      lines: poLines.map((l) => ({ variantId: l.id, qty: l.qty })) })
     setValidating(false)
     if (!ok) { win?.close(); return }
     printPO(poLines, brandLabel, today, addDays(today, leadDays(s)), win)
     poCSV(poLines, brand, today)
     setMessage(supplierMessage(poLines, brandLabel, today, addDays(today, s.fabDays)))
-    setCartItems([])
+    if (done) dirtyDrafts.current.delete(done.id)   // supprimé côté serveur avec la commande
+    setDrafts((ds) => { const next = ds.filter((d) => d.id !== done?.id); return next.length ? next : [newDraft()] })
+    setActiveDraft(0)
     setSidebarOpen(false)
   }
 
@@ -238,7 +322,7 @@ export default function ReapproPage() {
             <button onClick={exportTable} className="flex items-center gap-1.5 px-3 py-2 border border-[#e8e4e0] rounded-xl text-sm text-[#6b6b63] hover:border-[#aeb0c9]"><Download size={14} />CSV</button>
             <button onClick={() => setSidebarOpen(true)} className="relative flex items-center gap-2 px-4 py-2 bg-[#1a1a2e] text-white text-sm font-medium rounded-xl hover:bg-[#2d2d4e] transition-colors">
               <ClipboardList size={15} />Bon de commande
-              {cartItems.length > 0 && <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#c7293a] text-white text-[10px] font-bold flex items-center justify-center">{cartItems.length}</span>}
+              {totalLines > 0 && <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 rounded-full bg-[#c7293a] text-white text-[10px] font-bold flex items-center justify-center">{totalLines}</span>}
             </button>
           </div>
         </div>
@@ -431,6 +515,31 @@ export default function ReapproPage() {
               <p className="text-[11px] text-[#6b6b63] mt-0.5">{brandLabel}, arrivée prévue le {fmtDay(addDays(today, lead), true)}</p>
             </div>
             <button onClick={() => setSidebarOpen(false)} className="p-2 rounded-lg hover:bg-[#f5f0f2]" aria-label="Fermer"><X size={16} className="text-[#6b6b63]" /></button>
+          </div>
+
+          {/* Brouillons : une commande par fournisseur */}
+          <div className="px-5 pt-3 pb-3 border-b border-[#f0f0ee] space-y-2.5 shrink-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {drafts.map((d, i) => (
+                <button key={d.id} onClick={() => setActiveDraft(i)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${i === active ? 'bg-[#1a1a2e] text-white border-[#1a1a2e]' : 'bg-white text-[#1a1a2e] border-[#e8e4e0] hover:border-[#aeb0c9]'}`}>
+                  {d.supplier.trim() || `Commande ${i + 1}`}<span className={`ml-1 font-normal ${i === active ? 'text-white/70' : 'text-[#9b9b93]'}`}>{d.items.length}</span>
+                </button>
+              ))}
+              <button onClick={addDraft} className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] text-[#6b6b63] hover:bg-[#f5f5f3]"><Plus size={12} />Autre fournisseur</button>
+            </div>
+            {current && (
+              <div className="flex items-center gap-2">
+                <input value={current.supplier} onChange={(e) => updateDraft(active, (d) => ({ ...d, supplier: e.target.value }))}
+                  placeholder="Fournisseur (ex. sacs à langer)" aria-label="Fournisseur"
+                  className="flex-1 min-w-0 text-xs border border-[#e8e4e0] rounded-lg px-2.5 py-1.5 bg-white focus:outline-none focus:border-[#aeb0c9]" />
+                <button onClick={() => deleteDraft(active)} className="px-2 py-1.5 rounded-lg text-[11px] text-[#9b9b93] hover:bg-[#fce8ea] hover:text-[#c7293a]" title="Supprimer ce brouillon">Supprimer</button>
+              </div>
+            )}
+            <p className="text-[10px] text-[#9b9b93]">
+              {saveState === 'saving' ? 'Enregistrement…' : saveState === 'error' ? <span className="text-[#c7293a]">Brouillon non enregistré, nouvel essai à la prochaine modif</span> : 'Brouillon enregistré automatiquement'}
+              , « Commander » range la ligne dans la commande qui contient déjà ce produit.
+            </p>
           </div>
 
           <div className="flex-1 overflow-y-auto py-2">

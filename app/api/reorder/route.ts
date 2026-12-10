@@ -8,6 +8,9 @@
 //     snooze        { variantId } / unsnooze { variantId }       (« Pas maintenant »)
 //     dismiss_jump  { jump: 'variantId|jour' }                    (hausse de stock ignorée)
 //     settings      { patch }
+//     save_draft    { id (uuid), supplier, lines: [{ id, qty }] }  (bon de commande en brouillon)
+//     delete_draft  { id }
+//   create_order accepte aussi supplier (fournisseur) et draftId (brouillon à supprimer).
 import { NextRequest, NextResponse } from 'next/server'
 import { createServerClient } from '@supabase/auth-helpers-nextjs'
 import { effectiveBrands } from '@/lib/access'
@@ -28,13 +31,19 @@ async function allowed(req: NextRequest, brand: string): Promise<boolean> {
   } catch { return false }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const isDay = (s: unknown): s is string => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
 
 export async function GET(req: NextRequest) {
   const brand = req.nextUrl.searchParams.get('brand') ?? ''
   if (!(await allowed(req, brand))) return NextResponse.json({ error: 'Non autorisé' }, { status: 403 })
   try {
-    return NextResponse.json(await loadReorderInputs(createAdminClient(), brand))
+    const db = createAdminClient()
+    const [inputs, drafts] = await Promise.all([
+      loadReorderInputs(db, brand),
+      db.from('reorder_drafts').select('id, supplier, lines, updated_at').eq('brand', brand).order('updated_at'),
+    ])
+    return NextResponse.json({ ...inputs, drafts: drafts.data ?? [] })
   } catch (e) {
     return NextResponse.json({ error: (e as Error).message }, { status: 500 })
   }
@@ -55,9 +64,11 @@ export async function POST(req: NextRequest) {
         const o: NewOrder = {
           orderedOn: isDay(b.orderedOn) ? b.orderedOn : parisDay(), source: b.source ?? 'validated', note: b.note ?? null,
           lines: Array.isArray(b.lines) ? b.lines : [], invoice: b.invoice ?? null,
+          supplier: typeof b.supplier === 'string' && b.supplier.trim() ? b.supplier.trim().slice(0, 120) : null,
         }
         if (!['validated', 'declared', 'after_the_fact', 'invoice'].includes(o.source)) throw new Error('source invalide')
         const id = await createOrder(db, brand, o)
+        if (typeof b.draftId === 'string' && UUID.test(b.draftId)) await db.from('reorder_drafts').delete().eq('brand', brand).eq('id', b.draftId)
         // Rapprochements validés à la relecture d'une facture : réutilisés aux prochains imports.
         if (b.aliases && typeof b.aliases === 'object') {
           const s = await loadSettings(db, brand)
@@ -97,6 +108,24 @@ export async function POST(req: NextRequest) {
       }
       case 'dismiss_jump': {
         await dismissJump(db, brand, String(b.jump))
+        return NextResponse.json({ ok: true })
+      }
+      case 'save_draft': {
+        if (typeof b.id !== 'string' || !UUID.test(b.id)) throw new Error('brouillon invalide')
+        const lines = (Array.isArray(b.lines) ? b.lines : [])
+          .filter((l: { id?: unknown; qty?: unknown }) => typeof l?.id === 'string' && Number.isFinite(Number(l.qty)))
+          .slice(0, 500).map((l: { id: string; qty: number }) => ({ id: l.id, qty: Math.max(0, Math.floor(Number(l.qty))) }))
+        const supplier = typeof b.supplier === 'string' ? b.supplier.slice(0, 120) : ''
+        // Pas de saut de marque : un id existant d'une autre marque n'est pas écrasé.
+        const { data: existing } = await db.from('reorder_drafts').select('brand').eq('id', b.id).maybeSingle()
+        if (existing && existing.brand !== brand) throw new Error('brouillon invalide')
+        const { error } = await db.from('reorder_drafts').upsert({ id: b.id, brand, supplier, lines, updated_at: new Date().toISOString() })
+        if (error) throw new Error(error.message)
+        return NextResponse.json({ ok: true })
+      }
+      case 'delete_draft': {
+        if (typeof b.id !== 'string' || !UUID.test(b.id)) throw new Error('brouillon invalide')
+        await db.from('reorder_drafts').delete().eq('brand', brand).eq('id', b.id)
         return NextResponse.json({ ok: true })
       }
       case 'settings': {

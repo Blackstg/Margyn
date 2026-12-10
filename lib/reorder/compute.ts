@@ -20,7 +20,7 @@ export type ReorderOrderLine = {
 export type ReorderOrder = {
   id: string; orderedOn: string; prodDoneOn: string; arrivalOn: string
   status: 'open' | 'received' | 'cancelled'; source: 'validated' | 'declared' | 'after_the_fact' | 'invoice'
-  totalCost: number; receivedOn: string | null; note: string | null
+  totalCost: number; receivedOn: string | null; note: string | null; supplier?: string | null
   invoice: { supplier: string | null; number: string | null; currency: string; total: number; deposit: number; balance: number } | null
   lines: ReorderOrderLine[]
 }

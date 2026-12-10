@@ -46,7 +46,7 @@ export async function loadOrders(db: Db, brand: string, today: string): Promise<
   if (error) throw new Error(error.message)
   return ((data ?? []) as OrderRow[]).map((o) => ({
     id: o.id, orderedOn: o.ordered_on, prodDoneOn: o.prod_done_on, arrivalOn: o.arrival_on, status: o.status, source: o.source,
-    totalCost: Number(o.total_cost), receivedOn: o.received_on, note: o.note,
+    totalCost: Number(o.total_cost), receivedOn: o.received_on, note: o.note, supplier: o.supplier,
     invoice: o.invoice_total != null ? {
       supplier: o.supplier, number: o.invoice_number, currency: o.currency ?? 'USD',
       total: Number(o.invoice_total), deposit: Number(o.deposit_paid ?? 0), balance: Number(o.balance_due ?? 0),
@@ -127,6 +127,7 @@ export type NewOrder = {
   // unitCost (€) remplace le coût d'achat Shopify ; unitPrice garde le prix de la facture dans sa devise
   lines: { variantId: string; qty: number; receivedQty?: number; unitCost?: number; unitPrice?: number }[]
   invoice?: { supplier: string; number: string; currency: string; total: number; deposit: number; balance: number } | null
+  supplier?: string | null   // fournisseur d'une commande validée dans Steero (sans facture)
 }
 
 export async function createOrder(db: Db, brand: string, o: NewOrder): Promise<string> {
@@ -149,6 +150,7 @@ export async function createOrder(db: Db, brand: string, o: NewOrder): Promise<s
     brand, ordered_on: o.orderedOn, source: o.source, note: o.note ?? null,
     prod_done_on: fabEnd(o.orderedOn, settings),             // fermetures d'usine comprises
     arrival_on: arrivalFor(o.orderedOn, settings),
+    ...(o.supplier && !o.invoice ? { supplier: o.supplier } : {}),
     ...(o.invoice ? {
       supplier: o.invoice.supplier, invoice_number: o.invoice.number, currency: o.invoice.currency,
       invoice_total: o.invoice.total, deposit_paid: o.invoice.deposit, balance_due: o.invoice.balance,
