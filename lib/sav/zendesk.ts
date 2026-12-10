@@ -12,6 +12,22 @@ interface ZdConfig {
   email:     string
   token:     string
   resolutionField: { id: number; value: string } | null // champ obligatoire au solve (null = aucun)
+  unsolvedStatus:  'pending' | 'open'                    // statut après une réponse non résolue
+}
+
+// Statut Zendesk après une réponse envoyée SANS résolution, par marque.
+//  • moom : « pending » (en attente du client) → le ticket sort de la file des
+//    agents et revient quand le client répond.
+//  • bowa : « open », comme avant. Le Zendesk Bowa a une automation active
+//    « Notifier le client » (#17655392195727) : tout ticket « pending » depuis plus
+//    de 96 h reçoit un e-mail de rappel « répondez à votre ticket ». Elle partirait
+//    aussi quand c'est Bowa qui doit revenir vers le client (tournée à planifier,
+//    décision interne…). Le ticket sort quand même de la file grâce à
+//    sav_processed_tickets. Ne passer Bowa à « pending » qu'après avoir revu cette
+//    automation dans Zendesk.
+const UNSOLVED_STATUS: Record<SavBrand, 'pending' | 'open'> = {
+  moom: 'pending',
+  bowa: 'open',
 }
 
 // DB-first (tenant_integrations type=zendesk) + fallback env. resolutionField
@@ -27,6 +43,7 @@ async function zdConfig(brand: SavBrand): Promise<ZdConfig> {
     email:     cfgStr(integ, 'email')     ?? envEmail ?? '',
     token:     integ?.secret              ?? envToken ?? '',
     resolutionField: isBowa ? null : { id: 20652537824913, value: 'autres' },
+    unsolvedStatus:  UNSOLVED_STATUS[brand],
   }
 }
 
@@ -207,7 +224,7 @@ export async function getRequesterEmail(requesterId: number, brand: SavBrand = '
   return data.user.email
 }
 
-// Posts a public reply and sets the ticket status (solved, sinon pending).
+// Posts a public reply and sets the ticket status (solved, sinon UNSOLVED_STATUS de la marque).
 // When solving, includes the required "Motif de contact" field (20652537824913)
 // to satisfy Zendesk's resolution validation.
 // uploads: optional list of Zendesk upload tokens to attach to the comment.
@@ -270,13 +287,13 @@ export async function postReply(
   const comment: Record<string, unknown> = { html_body: replyTextToHtml(body), public: true }
   if (uploads.length > 0) comment.uploads = uploads
 
-  // Non résolu → « pending » (en attente du client) : le ticket sort de la file
-  // des agents jusqu'à la réponse du client. Avant : « open », il y restait.
+  // Non résolu → statut choisi par marque (UNSOLVED_STATUS ci-dessus).
+  const cfg = await zdConfig(brand)
   const ticket: Record<string, unknown> = {
-    status:  solved ? 'solved' : 'pending',
+    status:  solved ? 'solved' : cfg.unsolvedStatus,
     comment,
   }
-  const rf = (await zdConfig(brand)).resolutionField
+  const rf = cfg.resolutionField
   if (solved && rf) {
     ticket.custom_fields = [{ id: rf.id, value: rf.value }]
   }
