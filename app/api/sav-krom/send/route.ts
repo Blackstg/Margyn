@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
 
   try {
     await sendValidatedReply(thread_id, to_email, subject ?? '(sans objet)', reply_body)
-    await Promise.all([
+    const [warning] = await Promise.all([
       markThreadProcessed(thread_id, 'sent'),
       logKromAction({
         thread_id,
@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
         time_to_action_ms: body.time_to_action_ms ?? null,
       }),
     ])
-    return NextResponse.json({ ok: true })
+    return NextResponse.json(warning ? { ok: true, warning } : { ok: true })
   } catch (err) {
     console.error('[SAV-Krom] send error:', err)
     return NextResponse.json(

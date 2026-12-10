@@ -20,7 +20,7 @@ export async function POST(req: NextRequest) {
 
   try {
     await archiveThread(body.thread_id)
-    await Promise.all([
+    const [warning] = await Promise.all([
       markThreadProcessed(body.thread_id, 'archived'),
       logKromAction({
         thread_id:         body.thread_id,
@@ -31,7 +31,7 @@ export async function POST(req: NextRequest) {
         time_to_action_ms: body.time_to_action_ms ?? null,
       }),
     ])
-    return NextResponse.json({ ok: true })
+    return NextResponse.json(warning ? { ok: true, warning } : { ok: true })
   } catch (err) {
     console.error('[SAV-Krom] archive error:', err)
     return NextResponse.json(

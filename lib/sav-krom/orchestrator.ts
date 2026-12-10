@@ -73,19 +73,21 @@ async function getProcessedMap(): Promise<Map<string, string>> {
   }
 }
 
+// Renvoie le message d'erreur, ou null. La table a une colonne « status » (le code
+// écrivait « action », qui n'existe pas → échec silencieux, table vide).
 export async function markThreadProcessed(
   threadId: string,
   action:   'sent' | 'archived',
-): Promise<void> {
-  try {
-    const sb = createAdminClient()
-    await sb.from('sav_krom_processed').upsert(
-      { thread_id: threadId, action, processed_at: new Date().toISOString() },
-      { onConflict: 'thread_id' }
-    )
-  } catch (err) {
-    console.error('[SAV-Krom] markThreadProcessed error:', err)
+): Promise<string | null> {
+  const { error } = await createAdminClient().from('sav_krom_processed').upsert(
+    { thread_id: threadId, status: action, processed_at: new Date().toISOString() },
+    { onConflict: 'thread_id' },
+  )
+  if (error) {
+    console.error(`[SAV-Krom] markThreadProcessed ${threadId} échoué : ${error.message}`)
+    return `Mail envoyé mais non marqué comme traité : ${error.message}`
   }
+  return null
 }
 
 // ─── Raw thread list (fast, no AI) ───────────────────────────────────────────

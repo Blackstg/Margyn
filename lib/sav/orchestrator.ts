@@ -60,75 +60,42 @@ export async function getRawTicketList(brand: SavBrand = 'moom'): Promise<RawTic
 }
 
 // ─── Processed tickets filter ─────────────────────────────────────────────────
-// Returns a Map<ticketId, processed_at_iso> of tickets already handled by Steero.
-// The comparison logic: a ticket re-appears if its updated_at > processed_at,
-// meaning the client replied after our last action — it needs attention again.
+// Map<ticketId, processed_at> des tickets déjà traités par Steero pour la marque.
+// Un ticket réapparaît si updated_at > processed_at (le client a répondu depuis).
 
 async function getProcessedMap(brand: SavBrand = 'moom'): Promise<Map<number, string>> {
-  try {
-    const sb = createAdminClient()
-    // Scope par marque (les IDs de tickets des 2 Zendesk se chevauchent) ; lignes
-    // historiques sans `brand` = Moom.
-    const brandFilter = brand === 'moom' ? 'brand.eq.moom,brand.is.null' : `brand.eq.${brand}`
-    let { data, error } = await sb
-      .from('sav_processed_tickets')
-      .select('ticket_id, processed_at')
-      .or(brandFilter)
-    // Colonne `brand` pas encore migrée → repli sur une lecture non scopée (Moom).
-    if (error && error.message.toLowerCase().includes('brand')) {
-      ({ data, error } = await sb.from('sav_processed_tickets').select('ticket_id, processed_at'))
-    }
-    if (error) {
-      // Fallback: if processed_at column doesn't exist yet (migration pending),
-      // select only ticket_id and never re-show processed tickets (old behavior).
-      if (error.message.includes('processed_at')) {
-        console.warn('[SAV] processed_at column missing — run migration, falling back to old behavior')
-        const { data: legacyData } = await sb
-          .from('sav_processed_tickets')
-          .select('ticket_id')
-          .or(brandFilter)
-        const map = new Map<number, string>()
-        for (const r of (legacyData ?? []) as { ticket_id: number }[]) {
-          map.set(r.ticket_id, new Date().toISOString()) // treat as "just processed"
-        }
-        return map
-      }
-      return new Map()
-    }
-    const map = new Map<number, string>()
-    for (const r of (data as { ticket_id: number; processed_at: string | null }[])) {
-      // If processed_at is null (old row before migration), use a far-future date
-      // so the ticket stays excluded (safe default).
-      map.set(r.ticket_id, r.processed_at ?? new Date().toISOString())
-    }
-    return map
-  } catch {
+  const sb = createAdminClient()
+  const { data, error } = await sb
+    .from('sav_processed_tickets')
+    .select('ticket_id, processed_at')
+    .eq('brand', brand)
+  if (error) {
+    // Erreur visible dans les logs ; on affiche alors toute la file plutôt que rien.
+    console.error(`[SAV] getProcessedMap ${brand} — lecture sav_processed_tickets échouée : ${error.message}`)
     return new Map()
   }
+  return new Map((data as { ticket_id: number; processed_at: string }[]).map(r => [r.ticket_id, r.processed_at]))
 }
 
+/**
+ * Marque le ticket comme traité (il sort de la file jusqu'à la prochaine réponse
+ * du client). Renvoie le message d'erreur, ou null : l'appelant le fait remonter
+ * (avant : erreur ignorée → table vide depuis avril 2026).
+ */
 export async function markTicketProcessed(
   ticketId: number,
   action:   'sent' | 'escalated' | 'archived',
   brand: SavBrand = 'moom',
-): Promise<void> {
-  try {
-    const sb = createAdminClient()
-    const now = new Date().toISOString()
-    const { error } = await sb.from('sav_processed_tickets').upsert(
-      { ticket_id: ticketId, action, processed_at: now, brand },
-      { onConflict: 'brand,ticket_id' }
-    )
-    // Colonne/contrainte `brand` pas encore migrée → repli ancien comportement.
-    if (error) {
-      await sb.from('sav_processed_tickets').upsert(
-        { ticket_id: ticketId, action, processed_at: now },
-        { onConflict: 'ticket_id' }
-      )
-    }
-  } catch (err) {
-    console.error('[SAV] markTicketProcessed error:', err)
+): Promise<string | null> {
+  const { error } = await createAdminClient().from('sav_processed_tickets').upsert(
+    { ticket_id: ticketId, brand, action, processed_at: new Date().toISOString() },
+    { onConflict: 'brand,ticket_id' },
+  )
+  if (error) {
+    console.error(`[SAV] markTicketProcessed #${ticketId} (${brand}) échoué : ${error.message}`)
+    return `Ticket envoyé mais non marqué comme traité : ${error.message}`
   }
+  return null
 }
 
 export interface ProcessedTicket {

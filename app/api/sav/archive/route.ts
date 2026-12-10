@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
   const brand = savBrandFromRequest(req)
   try {
     await archiveTicket(ticket_id, brand)
-    await markTicketProcessed(ticket_id, 'archived', brand)
+    const warning = await markTicketProcessed(ticket_id, 'archived', brand)
 
     // Log métrique Qualité côté serveur (source unique fiable)
     try {
@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
     } catch (e) {
       console.error('[SAV] log sav_actions (archive) échoué:', e)
     }
-    return NextResponse.json({ ok: true })
+    return NextResponse.json(warning ? { ok: true, warning } : { ok: true })
   } catch (err) {
     console.error('[SAV] archiveTicket error:', err)
     return NextResponse.json(

@@ -120,7 +120,7 @@ export async function POST(req: NextRequest) {
 
     await sendValidatedReply(ticket_id, finalBody, solved ?? false, action, allUploads, brand)
     // Persist so this ticket is excluded from future fetches
-    await markTicketProcessed(ticket_id, action === 'escalate' ? 'escalated' : 'sent', brand)
+    const warning = await markTicketProcessed(ticket_id, action === 'escalate' ? 'escalated' : 'sent', brand)
 
     // Log métrique Qualité CÔTÉ SERVEUR (source unique fiable). Avant, seul le
     // navigateur loguait via /api/sav/actions → des envois n'étaient pas comptés
@@ -141,7 +141,7 @@ export async function POST(req: NextRequest) {
     } catch (e) {
       console.error('[SAV] log sav_actions (send) échoué:', e)
     }
-    return NextResponse.json({ ok: true })
+    return NextResponse.json(warning ? { ok: true, warning } : { ok: true })
   } catch (err) {
     console.error('[SAV] sendValidatedReply error:', err)
     return NextResponse.json(
