@@ -31,7 +31,9 @@ export async function mirrorThumb(sb: SupabaseClient, brand: string, adId: strin
     if (!res.ok || !type.startsWith('image/')) return null
     const buf = await res.arrayBuffer()
     const ext = type.includes('png') ? 'png' : type.includes('webp') ? 'webp' : 'jpg'
-    const path = `${brand}/${adId}.${ext}`
+    // suffixe -hd : copie faite depuis une source pleine définition (les premières
+    // copies, 64 px pour les créatives dynamiques, sont refaites par la synchro)
+    const path = `${brand}/${adId}-hd.${ext}`
     const { error } = await sb.storage.from(THUMB_BUCKET).upload(path, buf, { contentType: type, upsert: true, cacheControl: '31536000' })
     if (error) return null
     return sb.storage.from(THUMB_BUCKET).getPublicUrl(path).data.publicUrl

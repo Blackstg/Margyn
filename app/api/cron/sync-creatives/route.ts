@@ -254,6 +254,23 @@ export async function POST(req: NextRequest) {
         } catch { /* non-blocking — fallback to creative thumbnail_url */ }
       }
 
+      // ── 2c. Vignettes HD des créatives sans image_url (créatives dynamiques /
+      // asset_feed_spec, carrousels…) : sans thumbnail_width, Meta renvoie une
+      // vignette de 64 px → aperçus pixelisés.
+      const creativeHdThumb = new Map<string, string>()  // creative_id → vignette 1080px
+      {
+        const need = [...new Set(ads
+          .filter(a => a.creative?.id && !a.creative.image_url)
+          .map(a => a.creative!.id))]
+        for (let i = 0; i < need.length; i += 50) {
+          try {
+            const url = `${META_BASE}/?ids=${need.slice(i, i + 50).join(',')}&fields=thumbnail_url&thumbnail_width=1080&thumbnail_height=1080&access_token=${encodeURIComponent(store.accessToken)}`
+            const data = await fetch(url, { cache: 'no-store' }).then(r => r.json()) as Record<string, { thumbnail_url?: string }>
+            for (const [id, c] of Object.entries(data)) if (c?.thumbnail_url) creativeHdThumb.set(id, c.thumbnail_url)
+          } catch { /* non bloquant : repli sur la vignette standard */ }
+        }
+      }
+
       // ── 3. Upsert ad_creatives ───────────────────────────────────────────────
       const creativeRows = ads.map(ad => {
         const format = detectFormat(ad)
@@ -269,9 +286,10 @@ export async function POST(req: NextRequest) {
         const hdThumb  = lookupHdThumb(videoIdSpec) ?? lookupHdThumb(videoIdCreative)
         const videoUrl = lookupSource(videoIdSpec)  ?? lookupSource(videoIdCreative) ?? null
 
+        const creativeHd = ad.creative?.id ? creativeHdThumb.get(ad.creative.id) : undefined
         const thumb = format === 'video'
-          ? (hdThumb ?? ad.creative?.thumbnail_url ?? null)
-          : (ad.creative?.image_url ?? ad.creative?.thumbnail_url ?? null)
+          ? (hdThumb ?? creativeHd ?? ad.creative?.thumbnail_url ?? null)
+          : (ad.creative?.image_url ?? creativeHd ?? ad.creative?.thumbnail_url ?? null)
         return {
           meta_ad_id:        ad.id,
           meta_creative_id:  ad.creative?.id ?? null,
@@ -304,7 +322,7 @@ export async function POST(req: NextRequest) {
         const toMirror: typeof creativeRows = []
         for (const row of creativeRows) {
           const prev = existing.get(row.meta_ad_id)
-          if (isMirrored(prev)) row.thumbnail_url = prev!
+          if (isMirrored(prev) && prev!.includes('-hd.')) row.thumbnail_url = prev!
           else if (row.thumbnail_url) toMirror.push(row)
         }
         if (toMirror.length) {
