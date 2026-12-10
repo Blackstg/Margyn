@@ -33,7 +33,7 @@ export type SaleLine = { product_title: string | null; shopify_product_id: strin
 export type OrderInfo = OrderFeatures & { name: string | null; port: number; month: string; country: string }
 
 export type CostSource = 'réel' | 'grille' | 'produit' | 'taille' | 'moyenne'
-export type OrderCost = { cost: number; source: CostSource; port: number; size: number; zone: Zone }
+export type OrderCost = { cost: number; source: CostSource; port: number; size: number; zone: Zone; month: string }
 
 export type ModelSummary = {
   window: { from: string; to: string }
@@ -382,7 +382,7 @@ export async function orderShippingCosts(brand: string, from: string, to: string
     const real = o.name ? inv.realByName.get(norm(o.name)) : undefined
     const c = orderCost(real, model, o, fallbackCpo, real == null ? gridCost(grid, o.country, o.products, weights) : null)
     counts[c.source]++
-    byOrder.set(oid, { ...c, port: o.port, size: sizeOf(o.paidItems), zone: o.zone })
+    byOrder.set(oid, { ...c, port: o.port, size: sizeOf(o.paidItems), zone: o.zone, month: o.month })
   }
 
   const latestLabel = inv.latestMonth

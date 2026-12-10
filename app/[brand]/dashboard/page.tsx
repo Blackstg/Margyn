@@ -882,6 +882,14 @@ async function fetchAnnualData(brand: Brand, year: number): Promise<MonthPoint[]
   const to   = `${year}-12-31`
   const brands = brandFilter(brand)
 
+  // Moom / Krom : livraison = coût réel facturé par n° de commande (estimé si pas
+  // encore facturé), regroupé par MOIS DE VENTE — même calcul que le KPI du haut.
+  type ShipMonths = { months?: Record<string, { fulfillment: number }> }
+  const invoiceShipP: Promise<ShipMonths | null> = brand === 'moom' || brand === 'krom'
+    ? fetch(`/api/margins/fulfillment?brand=${brand}&from=${from}&to=${to}&byMonth=1`)
+        .then(r => r.ok ? r.json() as Promise<ShipMonths> : null).catch(() => null)
+    : Promise.resolve(null)
+
   const [snapshotsRes, marketingRes, fixedCostsRaw, settingsRes] = await Promise.all([
     supabase.from('daily_snapshots')
       .select('date, total_sales, gross_profit, order_count')
@@ -940,6 +948,7 @@ async function fetchAnnualData(brand: Brand, year: number): Promise<MonthPoint[]
   const settingsData = (settingsRes.data as { shipping_cost_per_order?: number; transaction_fee_rate?: number } | null)
   const shippingRate = settingsData?.shipping_cost_per_order ?? 17
   const feeRate      = settingsData?.transaction_fee_rate    ?? 0.017
+  const invoiceShip  = (await invoiceShipP)?.months ?? null
 
   const today = new Date()
   const currentYear  = today.getFullYear()
@@ -971,6 +980,7 @@ async function fetchAnnualData(brand: Brand, year: number): Promise<MonthPoint[]
     const totalFulfillment = fixed.fulfillmentSentinel + monthlyFulfillmentExtra
     const fulfillment = brand === 'bowa' && totalFulfillment > 0
       ? totalFulfillment
+      : invoiceShip?.[ym] != null ? invoiceShip[ym].fulfillment
       : Math.round(shippingRate * d.order_count)
     const transaction_fees = Math.round(caHT * feeRate)
     const isFuture = year > currentYear || (year === currentYear && month > currentMonth)
