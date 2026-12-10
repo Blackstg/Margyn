@@ -757,7 +757,7 @@ async function fetchInventory(brand: Brand, inProd: Record<string, number> = {})
     supabase
       .from('product_variants')
       .select('shopify_variant_id, product_title, variant_title, stock_quantity, image_url')
-      .eq('brand', brand)
+      .eq('brand', brand).or('product_status.is.null,product_status.neq.draft')
       .order('stock_quantity', { ascending: true }),
     supabase
       .from('product_sales')
@@ -802,7 +802,7 @@ async function fetchStockValuation(brand: Brand, inProd: Record<string, number> 
   const [variantsRes, productsRes] = await Promise.all([
     supabase.from('product_variants')
       .select('shopify_variant_id, shopify_product_id, product_title, variant_title, stock_quantity, cost_price, sell_price, image_url, updated_at')
-      .eq('brand', brand),
+      .eq('brand', brand).or('product_status.is.null,product_status.neq.draft'),
     supabase.from('products')
       .select('shopify_id, cost_price, sell_price')
       .eq('brand', brand),

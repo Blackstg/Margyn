@@ -28,6 +28,7 @@ const pick = (s: ReorderSettings) => stable(EDITABLE.map((k) => s[k]))
 
 const GROUPS: { key: string; title: string; statuses: VariantStatus[]; hint?: string }[] = [
   { key: 'order',   title: 'À commander',              statuses: ['order'] },
+  { key: 'new',     title: 'Nouveautés',               statuses: [],          hint: 'nouveaux coloris jamais vendus, quantité à saisir' },
   { key: 'soon',    title: 'Bientôt',                  statuses: ['soon'],    hint: 'date limite dans moins de 3 semaines' },
   { key: 'ordered', title: 'En commande',              statuses: ['ordered'], hint: 'couvertes par une commande en cours' },
   { key: 'snoozed', title: 'Pas maintenant',           statuses: ['snoozed'], hint: 'plus de relance pendant 14 jours' },
@@ -97,7 +98,7 @@ export default function ReapproPage() {
 
   const [search, setSearch] = useState('')
   const [showSettings, setShowSettings] = useState(false)
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ order: true, soon: true, ordered: true, snoozed: false, ok: false })
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({ order: true, new: true, soon: true, ordered: true, snoozed: false, ok: false })
   const [expanded, setExpanded] = useState<string | null>(null)
 
   const sorted = useMemo(() => {
@@ -286,7 +287,7 @@ export default function ReapproPage() {
           </div>
 
           {GROUPS.map((g) => {
-            const list = sorted.filter((r) => g.statuses.includes(r.plan.status))
+            const list = g.key === 'new' ? sorted.filter((r) => r.isNew) : sorted.filter((r) => !r.isNew && g.statuses.includes(r.plan.status))
             if (!list.length) return null
             const open = openGroups[g.key]
             return (
@@ -319,7 +320,7 @@ export default function ReapproPage() {
                                   <Thumb src={r.image} alt={r.title} />
                                   <span className="min-w-0">
                                     <span className="block text-xs font-semibold text-[#1a1a2e] max-w-[220px] truncate">{r.title}</span>
-                                    <span className="block text-[11px] text-[#6b6b63] truncate">{r.variantTitle ?? '—'}</span>
+                                    <span className="block text-[11px] text-[#6b6b63] truncate">{r.variantTitle ?? '—'}{r.draft && <span className="ml-1.5 px-1.5 py-px rounded-full bg-[#eef0f7] text-[#4b5280] text-[9px] font-semibold">brouillon</span>}</span>
                                   </span>
                                 </button>
                               </td>

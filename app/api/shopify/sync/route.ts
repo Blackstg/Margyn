@@ -96,9 +96,12 @@ export async function POST(req: NextRequest) {
   await Promise.all(stores.map(async (store) => {
     try {
       // ── 1. Fetch raw data ──────────────────────────────────────────────────
-      const [orders, products] = await Promise.all([
+      // Brouillons : seulement dans product_variants (Réappro « Nouveautés »),
+      // jamais dans les métriques ni la table products.
+      const [orders, products, drafts] = await Promise.all([
         fetchOrders(store, dateFrom, dateTo),
         fetchProducts(store),
+        fetchProducts(store, 'draft'),
       ])
 
       // ── 2. Compute metrics ─────────────────────────────────────────────────
@@ -108,7 +111,7 @@ export async function POST(req: NextRequest) {
       const [metrics, normalizedProducts, variantRows] = await Promise.all([
         computeMetrics(store, orders, products, shippingRate, steeroCosts, privatePrices),
         normalizeProducts(store, products),
-        normalizeVariants(store, products),
+        normalizeVariants(store, [...products, ...drafts]),
       ])
 
       // ── 3. Upsert daily_snapshots ──────────────────────────────────────────

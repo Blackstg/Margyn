@@ -64,8 +64,8 @@ export async function loadReorderInputs(db: Db, brand: string): Promise<ReorderI
   const salesFrom = addDays(today, -Math.max(settings.maxLookbackDays, 365))
 
   const [variantRows, exclRows, salesRows, snapRows, orders, snoozeRows, manualRows] = await Promise.all([
-    all<{ shopify_variant_id: string; shopify_product_id: string; product_title: string; variant_title: string | null; sku: string | null; stock_quantity: number; image_url: string | null; sell_price: number | null; cost_price: number | null }>((a, b) =>
-      db.from('product_variants').select('shopify_variant_id, shopify_product_id, product_title, variant_title, sku, stock_quantity, image_url, sell_price, cost_price').eq('brand', brand).order('shopify_variant_id').range(a, b)),
+    all<{ shopify_variant_id: string; shopify_product_id: string; product_title: string; variant_title: string | null; sku: string | null; stock_quantity: number; image_url: string | null; sell_price: number | null; cost_price: number | null; product_status: string | null; shopify_created_at: string | null }>((a, b) =>
+      db.from('product_variants').select('shopify_variant_id, shopify_product_id, product_title, variant_title, sku, stock_quantity, image_url, sell_price, cost_price, product_status, shopify_created_at').eq('brand', brand).order('shopify_variant_id').range(a, b)),
     all<{ product_title: string }>((a, b) => db.from('product_exclusions').select('product_title').eq('brand', brand).range(a, b)),
     all<{ variant_id: string; date: string; quantity: number }>((a, b) =>
       db.from('product_sales').select('variant_id, date, quantity').eq('brand', brand).gte('date', salesFrom).not('variant_id', 'is', null).neq('variant_id', '').order('date').order('order_id').range(a, b)),
@@ -93,13 +93,21 @@ export async function loadReorderInputs(db: Db, brand: string): Promise<ReorderI
 
   const excluded = new Set(exclRows.map((r) => r.product_title))
   const ordered = new Set(orders.filter((o) => o.status === 'open').flatMap((o) => o.lines.map((l) => l.variantId)))
+  // Nouveauté : jamais vendue, sans stock ni commande, et produit en brouillon ou
+  // variante créée dans Shopify il y a moins de NEW_DAYS jours (pas une vieille variante morte).
+  const NEW_DAYS = 180
+  const newSince = addDays(today, -NEW_DAYS)
+  const isNew = (v: (typeof variantRows)[number]) =>
+    !sales[v.shopify_variant_id] && (v.stock_quantity ?? 0) <= 0 && !ordered.has(v.shopify_variant_id)
+    && (v.product_status === 'draft' || (!!v.shopify_created_at && v.shopify_created_at.slice(0, 10) >= newSince))
   const variants = variantRows
     .filter((v) => !excluded.has(v.product_title) && !v.product_title.includes(' + '))
-    // sans vente sur un an, sans stock et sans commande : rien à piloter
-    .filter((v) => sales[v.shopify_variant_id] || v.stock_quantity !== 0 || ordered.has(v.shopify_variant_id))
+    // sans vente sur un an, sans stock et sans commande : rien à piloter (sauf nouveauté)
+    .filter((v) => sales[v.shopify_variant_id] || v.stock_quantity !== 0 || ordered.has(v.shopify_variant_id) || isNew(v))
     .map((v) => ({
       id: v.shopify_variant_id, productId: v.shopify_product_id, title: v.product_title, variantTitle: v.variant_title,
       sku: v.sku, image: v.image_url, stock: v.stock_quantity ?? 0, price: Number(v.sell_price ?? 0), cost: Number(v.cost_price ?? 0),
+      isNew: isNew(v), draft: v.product_status === 'draft',
     }))
 
   return {

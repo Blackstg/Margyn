@@ -210,7 +210,7 @@ export async function computeForecast(sb: SupabaseClient, brand: string, config:
 
   const { data: variants } = await sb.from('product_variants')
     .select('shopify_variant_id, product_title, variant_title, sku, stock_quantity, image_url')
-    .eq('brand', brand)
+    .eq('brand', brand).or('product_status.is.null,product_status.neq.draft')
   const sales: { date: string; variant_id: string | null; quantity: number | null; product_title: string | null; variant_title: string | null }[] = []
   for (let p = 0; ; p++) {
     const { data, error } = await sb.from('product_sales')

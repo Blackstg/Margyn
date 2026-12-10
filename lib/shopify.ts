@@ -60,6 +60,7 @@ interface ShopifyVariant {
   price: string
   inventory_item_id: number
   inventory_quantity: number
+  created_at?: string
 }
 
 export interface ShopifyProduct {
@@ -144,6 +145,7 @@ export interface NormalizedVariant {
   stock_quantity: number
   image_url: string | null
   product_status: string
+  shopify_created_at: string | null
 }
 
 // ─── Pagination helper ────────────────────────────────────────────────────────
@@ -241,9 +243,9 @@ export async function fetchOrders(
 
 // ─── fetchProducts ────────────────────────────────────────────────────────────
 
-export async function fetchProducts(config: ShopifyConfig): Promise<ShopifyProduct[]> {
+export async function fetchProducts(config: ShopifyConfig, status: 'active' | 'draft' = 'active'): Promise<ShopifyProduct[]> {
   const products: ShopifyProduct[] = []
-  let path = `products.json?limit=250&status=active&fields=id,title,status,image,images,variants`
+  let path = `products.json?limit=250&status=${status}&fields=id,title,status,image,images,variants`
 
   while (true) {
     const { data, nextPageInfo } = await shopifyFetch<{ products: ShopifyProduct[] }>(
@@ -661,6 +663,7 @@ export async function normalizeVariants(
         stock_quantity:     variant.inventory_quantity,
         image_url,
         product_status:     product.status,
+        shopify_created_at: variant.created_at ?? null,
       })
     }
   }

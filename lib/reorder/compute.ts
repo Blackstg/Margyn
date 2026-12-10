@@ -8,6 +8,8 @@ import {
 export type ReorderVariant = {
   id: string; productId: string; title: string; variantTitle: string | null; sku: string | null
   image: string | null; stock: number; price: number; cost: number
+  isNew?: boolean   // nouveau coloris jamais vendu (groupe « Nouveautés »)
+  draft?: boolean   // produit en brouillon dans Shopify
 }
 
 export type ReorderOrderLine = {
