@@ -6,11 +6,16 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 
 export const dynamic = 'force-dynamic'
+// Sans ça, Next met en cache les fetch de supabase-js (Data Cache) → l'API renvoyait
+// des aperçus d'hier (liens Meta expirés) malgré la mise à jour en base.
+export const fetchCache = 'force-no-store'
+export const revalidate = 0
 
 function getAdmin() {
   return createClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!
+    process.env.SUPABASE_SERVICE_ROLE_KEY!,
+    { global: { fetch: (input, init) => fetch(input, { ...init, cache: 'no-store' }) } }
   )
 }
 
