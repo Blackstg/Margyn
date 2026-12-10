@@ -3,6 +3,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useUrlState } from '@/lib/useUrlState'
 import { createBrowserClient } from '@supabase/auth-helpers-nextjs'
+import { SavWarningBanner, reportSavWarning } from '@/components/sav/SavWarningBanner'
 import {
   RefreshCw, Send, Archive, Inbox, CheckCheck,
   ChevronDown, ChevronUp, Mail, Settings, X, Trash2,
@@ -289,6 +290,7 @@ function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegener
         }),
       })
       if (!res.ok) { const d = await res.json(); throw new Error(d.error ?? `HTTP ${res.status}`) }
+      await reportSavWarning(res)
       onSent(wasModified)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
@@ -309,6 +311,7 @@ function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegener
         }),
       })
       if (!res.ok) { const d = await res.json(); throw new Error(d.error ?? `HTTP ${res.status}`) }
+      await reportSavWarning(res)
       onArchive()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
@@ -796,6 +799,7 @@ export default function SavKromPage() {
 
   return (
     <div className="h-screen overflow-hidden flex relative">
+      <SavWarningBanner />
 
       {/* ── LEFT — thread list ── */}
       <div className="w-[280px] shrink-0 flex flex-col border-r border-[#e8e8e4] bg-[#f8f7f5] overflow-hidden">

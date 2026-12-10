@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { useUrlState } from '@/lib/useUrlState'
 import { signatureFirstName } from '@/lib/sav/signature'
+import { SavWarningBanner, reportSavWarning } from '@/components/sav/SavWarningBanner'
 
 // ─── Marque courante (Moom ou Bowa) ─────────────────────────────────────────
 // Le SAV est partagé entre Moom et Bowa (chacun son Zendesk). La marque est
@@ -1194,6 +1195,7 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
         body: JSON.stringify({ ticket_id: ticket.ticket_id, reply_body: draft, solved, action, category: ticket.category, uploads, was_modified: wasModified, modification_ratio: modRatio, time_to_action_ms: Math.max(0, Date.now() - openedAtRef.current) }),
       })
       if (!res.ok) { const d = await savJson<{ error?: string }>(res, 'L\'envoi'); throw new Error(d.error ?? `HTTP ${res.status}`) }
+      await reportSavWarning(res)
       setAttachments([])
       onSent(action, wasModified)
     } catch (e) {
@@ -1210,6 +1212,7 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
         body: JSON.stringify({ ticket_id: ticket.ticket_id, category: ticket.category }),
       })
       if (!res.ok) { const d = await savJson<{ error?: string }>(res); throw new Error(d.error ?? `HTTP ${res.status}`) }
+      await reportSavWarning(res)
       onArchive()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
@@ -1552,6 +1555,7 @@ function FollowUpPanel({ ticket, onSent }: {
         body: JSON.stringify({ ticket_id: ticket.ticket_id, reply_body: body, solved: false, action: 'auto_reply', uploads: attachments.map(a => a.token), category: ticket.category }),
       })
       if (!res.ok) { const d = await savJson<{ error?: string }>(res); throw new Error(d.error ?? `HTTP ${res.status}`) }
+      await reportSavWarning(res)
       onSent('auto_reply')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
@@ -1567,6 +1571,7 @@ function FollowUpPanel({ ticket, onSent }: {
         body: JSON.stringify({ ticket_id: ticket.ticket_id, category: ticket.category }),
       })
       if (!res.ok) { const d = await savJson<{ error?: string }>(res); throw new Error(d.error ?? `HTTP ${res.status}`) }
+      await reportSavWarning(res)
       onSent('auto_reply')
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
@@ -2808,6 +2813,7 @@ export default function SavPage() {
 
   return (
     <div className="h-screen overflow-hidden flex relative">
+      <SavWarningBanner />
 
       {/* Fermeture du menu d'affectation rapide au clic extérieur */}
       {assignMenuTicket !== null && (

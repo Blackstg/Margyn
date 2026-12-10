@@ -5,8 +5,10 @@
 // au prochain fetch, même si la table processed_at n'est pas encore migrée
 // (le delete idempotent est toujours safe).
 //
-// Config Zendesk (Admin > Apps & integrations > Webhooks) :
-//   URL:     https://<votre-domaine>/api/sav/webhook
+// Config Zendesk (Admin > Apps & integrations > Webhooks), UN webhook par compte :
+//   URL:     https://www.steero.io/api/sav/webhook?brand=moom   (Zendesk Mōom)
+//            https://www.steero.io/api/sav/webhook?brand=bowa   (Zendesk Bowa)
+//   (les n° de tickets des deux Zendesk se chevauchent : la marque est obligatoire)
 //   Method:  POST
 //   Auth:    Bearer <ZENDESK_WEBHOOK_SECRET>
 //   Payload: { "ticket_id": "{{ticket.id}}", "status": "{{ticket.status}}" }
@@ -41,13 +43,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
   }
 
+  // Marque OBLIGATOIRE et explicite (pas de repli silencieux sur Mōom) : sans elle,
+  // le #12083 Bowa supprimerait aussi la ligne du #12083 Mōom.
+  const brandParam = req.nextUrl.searchParams.get('brand')
+  if (brandParam !== 'moom' && brandParam !== 'bowa') {
+    return NextResponse.json({ error: 'brand=moom|bowa requis dans l\'URL du webhook' }, { status: 400 })
+  }
+  const brand = brandParam
+
   const ticketId = body.ticket_id ? Number(body.ticket_id) : null
   if (!ticketId || isNaN(ticketId)) {
     return NextResponse.json({ error: 'ticket_id missing or invalid' }, { status: 400 })
   }
 
   const status = body.status ?? 'unknown'
-  console.log(`[SAV webhook] ticket #${ticketId} updated — status=${status}`)
+  console.log(`[SAV webhook] ${brand} ticket #${ticketId} updated — status=${status}`)
 
   // ── Supprimer de sav_processed_tickets ──────────────────────────────────
   // Le ticket réapparaîtra dans Steero au prochain fetch (polling ou refresh manuel).
@@ -59,6 +69,7 @@ export async function POST(req: NextRequest) {
       const { error } = await sb
         .from('sav_processed_tickets')
         .delete()
+        .eq('brand', brand)
         .eq('ticket_id', ticketId)
 
       if (error) {
