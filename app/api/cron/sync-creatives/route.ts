@@ -8,6 +8,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { metaCreds } from '@/lib/tenant/integrations'
+import { ensureThumbBucket, isMirrored, mirrorThumb, pool } from '@/lib/creativeThumbs'
 
 export const maxDuration = 300
 export const dynamic = 'force-dynamic'
@@ -206,7 +207,7 @@ export async function POST(req: NextRequest) {
 
       if (ads.length === 0) {
         results[store.brand] = { ads: 0, stats: 0 }
-        return
+        continue
       }
 
       // ── 2. Fetch video source URLs from advideos (paginated) ──────────────────
@@ -289,6 +290,31 @@ export async function POST(req: NextRequest) {
           last_active_at:    ad.status === 'ACTIVE' ? new Date().toISOString() : undefined,
         }
       })
+
+      // ── 3b. Aperçus copiés dans Storage (les URLs fbcdn expirent en quelques jours)
+      // Une pub déjà copiée garde son image Storage ; les autres sont copiées
+      // (plafonné par passage pour tenir dans le temps imparti, le reste au suivant).
+      {
+        const existing = new Map<string, string | null>()
+        const adIds = creativeRows.map(r => r.meta_ad_id)
+        for (let i = 0; i < adIds.length; i += 300) {
+          const { data } = await supabase.from('ad_creatives').select('meta_ad_id, thumbnail_url').in('meta_ad_id', adIds.slice(i, i + 300))
+          for (const r of data ?? []) existing.set(r.meta_ad_id as string, r.thumbnail_url as string | null)
+        }
+        const toMirror: typeof creativeRows = []
+        for (const row of creativeRows) {
+          const prev = existing.get(row.meta_ad_id)
+          if (isMirrored(prev)) row.thumbnail_url = prev!
+          else if (row.thumbnail_url) toMirror.push(row)
+        }
+        if (toMirror.length) {
+          await ensureThumbBucket(supabase)
+          await pool(toMirror.slice(0, 400), 8, async row => {
+            const url = await mirrorThumb(supabase, store.brand, row.meta_ad_id, row.thumbnail_url!)
+            if (url) row.thumbnail_url = url
+          })
+        }
+      }
 
       const { error: upsertErr } = await supabase
         .from('ad_creatives')
