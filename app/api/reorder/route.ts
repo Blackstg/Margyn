@@ -3,6 +3,7 @@
 //   POST ?brand=moom { action, … } →
 //     create_order  { orderedOn, source, lines: [{ variantId, qty, receivedQty? }], note? }
 //     update_order  { orderId, prodDoneOn?, arrivalOn?, note? }   (décaler une date)
+//     update_lines  { orderId, lines: [{ variantId, qty }] }    (lignes voulues ; 0 ou absente = retirée)
 //     receive       { orderId, items: [{ variantId, qty }], close?, jump? }
 //     cancel_order  { orderId }
 //     snooze        { variantId } / unsnooze { variantId }       (« Pas maintenant »)
@@ -16,7 +17,7 @@ import { createServerClient } from '@supabase/auth-helpers-nextjs'
 import { effectiveBrands } from '@/lib/access'
 import { createAdminClient } from '@/lib/supabase'
 import { addDays, type ReorderSettings } from '@/lib/reorder/plan'
-import { createOrder, loadReorderInputs, loadSettings, receive, saveSettings, type NewOrder } from '@/lib/reorder/data'
+import { createOrder, loadReorderInputs, loadSettings, receive, saveSettings, updateOrderLines, type NewOrder } from '@/lib/reorder/data'
 import { parisDay } from '@/lib/reorder/snapshots'
 
 export const dynamic = 'force-dynamic'
@@ -83,6 +84,10 @@ export async function POST(req: NextRequest) {
         if (typeof b.note === 'string') patch.note = b.note
         const { error } = await db.from('purchase_orders').update(patch).eq('brand', brand).eq('id', b.orderId)
         if (error) throw new Error(error.message)
+        return NextResponse.json({ ok: true })
+      }
+      case 'update_lines': {
+        await updateOrderLines(db, brand, String(b.orderId), Array.isArray(b.lines) ? b.lines : [])
         return NextResponse.json({ ok: true })
       }
       case 'receive': {

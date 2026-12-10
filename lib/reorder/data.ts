@@ -180,3 +180,46 @@ export async function receive(db: Db, brand: string, orderId: string, items: { v
   if (done) await db.from('purchase_orders').update({ status: 'received', received_on: parisDay(), updated_at: new Date().toISOString() }).eq('id', orderId)
   return { closed: done }
 }
+
+// Modifie les lignes d'une commande en cours : `lines` = liste voulue (variante → quantité).
+// Une ligne absente ou à 0 est retirée ; jamais sous la quantité déjà reçue. Total recalculé.
+export async function updateOrderLines(db: Db, brand: string, orderId: string, wanted: { variantId: string; qty: number }[]) {
+  const { data: po } = await db.from('purchase_orders').select('id, status, invoice_total').eq('brand', brand).eq('id', orderId).maybeSingle()
+  if (!po) throw new Error('Commande introuvable')
+  if (po.status !== 'open') throw new Error('Seule une commande en cours se modifie')
+  const want = new Map<string, number>()
+  for (const w of wanted) if (typeof w?.variantId === 'string') want.set(w.variantId, Math.max(0, Math.floor(Number(w.qty) || 0)))
+  const { data: cur } = await db.from('purchase_order_lines').select('id, shopify_variant_id, product_title, variant_title, qty, unit_cost, received_qty').eq('order_id', orderId)
+  const rows = (cur ?? []) as { id: string; shopify_variant_id: string; product_title: string; variant_title: string | null; qty: number; unit_cost: number; received_qty: number }[]
+
+  for (const r of rows) {
+    const q = want.get(r.shopify_variant_id) ?? 0
+    if (q < r.received_qty) throw new Error(`${r.product_title} ${r.variant_title ?? ''} : déjà ${r.received_qty} reçues, impossible de descendre à ${q}`)
+  }
+  const added = Array.from(want).filter(([id, q]) => q > 0 && !rows.some((r) => r.shopify_variant_id === id))
+  if (!rows.some((r) => (want.get(r.shopify_variant_id) ?? 0) > 0) && !added.length) throw new Error('La commande ne peut pas être vide : annule-la plutôt')
+
+  for (const r of rows) {
+    const q = want.get(r.shopify_variant_id) ?? 0
+    if (q === r.qty) continue
+    const { error } = q === 0
+      ? await db.from('purchase_order_lines').delete().eq('id', r.id)
+      : await db.from('purchase_order_lines').update({ qty: q }).eq('id', r.id)
+    if (error) throw new Error(error.message)
+  }
+  if (added.length) {
+    const { data: vs } = await db.from('product_variants').select('shopify_variant_id, product_title, variant_title, sku, cost_price').eq('brand', brand).in('shopify_variant_id', added.map(([id]) => id))
+    const byId = new Map(((vs ?? []) as { shopify_variant_id: string; product_title: string; variant_title: string | null; sku: string | null; cost_price: number | null }[]).map((v) => [v.shopify_variant_id, v]))
+    const ins = added.filter(([id]) => byId.has(id)).map(([id, q]) => {
+      const v = byId.get(id)!
+      return { order_id: orderId, shopify_variant_id: id, product_title: v.product_title, variant_title: v.variant_title, sku: v.sku, qty: q, unit_cost: Number(v.cost_price ?? 0), received_qty: 0 }
+    })
+    if (ins.length) {
+      const { error } = await db.from('purchase_order_lines').insert(ins)
+      if (error) throw new Error(error.message)
+    }
+  }
+  const { data: after } = await db.from('purchase_order_lines').select('qty, unit_cost').eq('order_id', orderId)
+  const total = ((after ?? []) as { qty: number; unit_cost: number }[]).reduce((a, l) => a + l.qty * Number(l.unit_cost), 0)
+  await db.from('purchase_orders').update({ total_cost: Math.round(total * 100) / 100, updated_at: new Date().toISOString() }).eq('id', orderId)
+}

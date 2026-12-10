@@ -3,7 +3,7 @@
 // Réappro : calcul glissant par variante (lib/reorder), bon de commande qui
 // enregistre la commande, suivi des commandes en cours et réceptions détectées.
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { Download, Search, Package, ChevronDown, ClipboardList, X, GripVertical, Plus, Check, Settings2, AlertTriangle, ListPlus, Copy, Clock, PencilLine } from 'lucide-react'
+import { Download, Search, Package, ChevronDown, ClipboardList, X, GripVertical, Plus, Check, Settings2, AlertTriangle, ListPlus, Copy, Clock, PencilLine, Eye } from 'lucide-react'
 import { useBrand } from '@/context/BrandContext'
 import { computeReorder, type ReorderInputs, type ReorderRow } from '@/lib/reorder/compute'
 import { addDays, daysBetween, leadDays, targetDays, triggerDays, type ReorderSettings, type VariantStatus } from '@/lib/reorder/plan'
@@ -14,7 +14,7 @@ import ReorderSettingsPanel from '@/components/reorder/ReorderSettingsPanel'
 import StockGauge from '@/components/reorder/StockGauge'
 import InvoiceImport from '@/components/reorder/InvoiceImport'
 import { CARD, RED, ORANGE, dec, fmtDay, int, plural } from '@/components/reorder/format'
-import { downloadCSV, poCSV, printPO, supplierMessage, type PoLine } from '@/components/reorder/po'
+import { downloadCSV, poCSV, previewPO, printPO, supplierMessage, type PoLine } from '@/components/reorder/po'
 
 const BRAND_LABELS: Record<string, string> = { bowa: 'Bowa', moom: 'Mōom Paris', krom: 'Krom', yone: 'Yone' }
 
@@ -255,7 +255,7 @@ export default function ReapproPage() {
       lines: poLines.map((l) => ({ variantId: l.id, qty: l.qty })) })
     setValidating(false)
     if (!ok) { win?.close(); return }
-    printPO(poLines, brandLabel, today, addDays(today, leadDays(s)), win)
+    printPO(poLines, brandLabel, today, addDays(today, leadDays(s)), win, { supplier: done?.supplier })
     poCSV(poLines, brand, today)
     setMessage(supplierMessage(poLines, brandLabel, today, addDays(today, s.fabDays)))
     if (done) dirtyDrafts.current.delete(done.id)   // supprimé côté serveur avec la commande
@@ -349,7 +349,7 @@ export default function ReapproPage() {
 
         <ReceiptPrompts proposals={computed.proposals} rows={rowMap} lead={lead} act={act} />
 
-        <OrdersInProgress orders={inputs.orders} today={today} act={act}
+        <OrdersInProgress orders={inputs.orders} today={today} act={act} variants={rows} brandLabel={brandLabel}
           action={<InvoiceImport brand={brand} variants={rows} act={act} onDone={setToast}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-[#e8e4e0] text-[#1a1a2e] hover:border-[#aeb0c9] bg-white disabled:opacity-50" />} />
 
@@ -597,6 +597,10 @@ export default function ReapproPage() {
               <span className="font-bold text-[#1a1a2e]">{cartCost.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 })}</span>
             </div>
             <InvoiceImport brand={brand} variants={rows} act={act} onDone={(m) => { setToast(m); setSidebarOpen(false) }} />
+            <button onClick={() => s && previewPO(poLines, brandLabel, today, addDays(today, leadDays(s)), { supplier: current?.supplier, draft: true })} disabled={!poLines.length}
+              className="w-full flex items-center justify-center gap-2 px-4 py-2 border border-[#e8e4e0] bg-white text-[#1a1a2e] rounded-xl text-sm font-medium hover:border-[#aeb0c9] disabled:opacity-40">
+              <Eye size={14} />Aperçu du PDF
+            </button>
             <button onClick={validate} disabled={!poLines.length || validating}
               className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-[#1a1a2e] text-white rounded-xl text-sm font-semibold hover:bg-[#2d2d4e] disabled:opacity-40">
               <Check size={14} />{validating ? 'Enregistrement…' : 'Valider la commande'}

@@ -5,7 +5,9 @@ export type PoLine = { title: string; variantTitle: string | null; sku: string |
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
 
-function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null): string {
+export type PoOptions = { supplier?: string | null; draft?: boolean }
+
+function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null, opts: PoOptions = {}): string {
   const total = lines.reduce((s, l) => s + l.qty, 0)
   const rows = lines.map((l) => `
       <tr>
@@ -40,16 +42,19 @@ function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalO
     .footer .refs { font-size: 11px; color: #666; }
     .footer .total { font-size: 15px; font-weight: 700; }
     .footer .total span { font-size: 11px; font-weight: 400; color: #666; margin-left: 4px; }
+    .draft { margin-bottom: 20px; padding: 8px 12px; border-radius: 8px; background: #fff3dc; color: #a16207; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; }
     @media print { body { padding: 20px; } @page { size: A4; margin: 15mm 20mm; } }
   </style>
 </head>
 <body>
+  ${opts.draft ? '<div class="draft">BROUILLON, APERÇU : commande pas encore validée</div>' : ''}
   <div class="header">
     <div>
       <div class="logo">${esc(brandLabel)}</div>
       <div class="subtitle">Bon de commande fournisseur</div>
     </div>
     <div class="meta">
+      ${opts.supplier ? `<div>Fournisseur : <strong>${esc(opts.supplier)}</strong></div>` : ''}
       <div>Date : <strong>${fmtDay(orderedOn, true)}</strong></div>
       ${arrivalOn ? `<div>Arrivée souhaitée : <strong>${fmtDay(arrivalOn, true)}</strong></div>` : ''}
     </div>
@@ -67,14 +72,24 @@ function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalO
 }
 
 // `win` : fenêtre ouverte au clic (avant tout appel réseau), sinon le navigateur la bloque.
-export function printPO(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null, win?: Window | null) {
+export function printPO(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null, win?: Window | null, opts: PoOptions = {}) {
   const w = win ?? window.open('', '_blank', 'width=900,height=700')
   if (!w) return
   w.document.open()
-  w.document.write(poHtml(lines, brandLabel, orderedOn, arrivalOn))
+  w.document.write(poHtml(lines, brandLabel, orderedOn, arrivalOn, opts))
   w.document.close()
   w.focus()
   setTimeout(() => { w.print() }, 500)
+}
+
+// Aperçu sans impression automatique (brouillon) : Cmd+P depuis la fenêtre pour l'enregistrer.
+export function previewPO(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null, opts: PoOptions = {}) {
+  const w = window.open('', '_blank', 'width=900,height=700')
+  if (!w) return
+  w.document.open()
+  w.document.write(poHtml(lines, brandLabel, orderedOn, arrivalOn, opts))
+  w.document.close()
+  w.focus()
 }
 
 const cell = (v: string | number) => (typeof v === 'number' ? String(v) : `"${v.replace(/"/g, '""')}"`)

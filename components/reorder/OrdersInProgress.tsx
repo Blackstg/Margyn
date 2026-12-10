@@ -3,10 +3,13 @@
 // Commandes en cours : une frise production → transport → arrivée par commande,
 // jours restants, décalage d'une date en cas de retard, réception (partielle ou non).
 import { useState } from 'react'
-import { Factory, Ship, PackageCheck, CalendarClock, ChevronDown } from 'lucide-react'
+import { Factory, Ship, PackageCheck, CalendarClock, ChevronDown, PencilLine, FileText, X } from 'lucide-react'
 import type { ReorderOrder } from '@/lib/reorder/compute'
 import { daysBetween } from '@/lib/reorder/plan'
 import { CARD, GREEN, ORANGE, RED, eur0, fmtDay, int, plural } from './format'
+import { printPO } from './po'
+
+type Variant = { id: string; title: string; variantTitle: string | null; sku: string | null; image: string | null; cost: number }
 
 type Act = (body: Record<string, unknown>) => Promise<boolean>
 
@@ -41,8 +44,23 @@ function Timeline({ o, today }: { o: ReorderOrder; today: string }) {
   )
 }
 
-function OrderCard({ o, today, act }: { o: ReorderOrder; today: string; act: Act }) {
-  const [mode, setMode] = useState<null | 'shift' | 'receive' | 'cancel'>(null)
+function OrderCard({ o, today, act, variants, brandLabel }: { o: ReorderOrder; today: string; act: Act; variants: Variant[]; brandLabel: string }) {
+  const [mode, setMode] = useState<null | 'shift' | 'receive' | 'cancel' | 'edit'>(null)
+  // Modification des lignes : quantité voulue par variante (0 = retirée)
+  const [edit, setEdit] = useState<Record<string, number>>({})
+  const [adding, setAdding] = useState('')
+  const varById = new Map(variants.map((v) => [v.id, v]))
+  function startEdit() {
+    setEdit(Object.fromEntries(o.lines.map((l) => [l.variantId, l.qty])))
+    setAdding('')
+    setMode(mode === 'edit' ? null : 'edit')
+  }
+  const editIds = Object.keys(edit)
+  const editCost = editIds.reduce((a, id) => a + (edit[id] ?? 0) * (o.lines.find((l) => l.variantId === id)?.unitCost ?? varById.get(id)?.cost ?? 0), 0)
+  function pdf() {
+    printPO(o.lines.map((l) => ({ title: l.title, variantTitle: l.variantTitle, sku: l.sku, image: varById.get(l.variantId)?.image ?? null, qty: l.qty })),
+      brandLabel, o.orderedOn, o.arrivalOn, null, { supplier: o.supplier })
+  }
   const [open, setOpen] = useState(false)
   const [prod, setProd] = useState(o.prodDoneOn)
   const [arrival, setArrival] = useState(o.arrivalOn)
@@ -85,6 +103,8 @@ function OrderCard({ o, today, act }: { o: ReorderOrder; today: string; act: Act
         <button className={btn} onClick={() => setMode(mode === 'receive' ? null : 'receive')}><PackageCheck size={12} className="inline mr-1" />Réception</button>
         <button className={btn} onClick={() => setMode(mode === 'shift' ? null : 'shift')}><CalendarClock size={12} className="inline mr-1" />Décaler une date</button>
         <button className={btn} onClick={() => setOpen((v) => !v)}><ChevronDown size={12} className={`inline mr-1 transition-transform ${open ? 'rotate-180' : ''}`} />Lignes</button>
+        <button className={btn} onClick={startEdit}><PencilLine size={12} className="inline mr-1" />Modifier les lignes</button>
+        <button className={btn} onClick={pdf}><FileText size={12} className="inline mr-1" />PDF</button>
         <button className="ml-auto text-[11px] text-[#9b9b93] hover:text-[#c7293a]" onClick={() => setMode(mode === 'cancel' ? null : 'cancel')}>Annuler la commande</button>
       </div>
 
@@ -105,6 +125,43 @@ function OrderCard({ o, today, act }: { o: ReorderOrder; today: string; act: Act
           Annuler cette commande ? Ses quantités ne compteront plus dans « En prod. ».
           <button className="px-3 py-1.5 rounded-lg font-medium bg-[#c7293a] text-white" onClick={() => act({ action: 'cancel_order', orderId: o.id })}>Oui, annuler</button>
           <button className="text-[#6b6b63]" onClick={() => setMode(null)}>Non</button>
+        </div>
+      )}
+
+      {mode === 'edit' && (
+        <div className="bg-[#faf9f8] rounded-xl p-3 space-y-1.5">
+          {editIds.map((id) => {
+            const l = o.lines.find((x) => x.variantId === id)
+            const v = varById.get(id)
+            const min = l?.receivedQty ?? 0
+            const title = l?.title ?? v?.title ?? id
+            const vt = l?.variantTitle ?? v?.variantTitle
+            return (
+              <div key={id} className={`flex items-center gap-3 text-xs ${edit[id] === 0 ? 'opacity-50' : ''}`}>
+                <span className="flex-1 min-w-0 truncate text-[#1a1a2e]">{title}{vt ? <span className="text-[#6b6b63]"> — {vt}</span> : null}{!l && <span className="ml-1.5 text-[10px] font-semibold text-[#1a7f4b]">ajoutée</span>}</span>
+                {min > 0 && <span className="text-[10px] text-[#9b9b93] shrink-0">{int(min)} reçues</span>}
+                <input type="number" min={min} value={edit[id]} onChange={(e) => setEdit((m) => ({ ...m, [id]: Math.max(min, parseInt(e.target.value) || 0) }))}
+                  className="w-20 text-center border border-[#e8e4e0] rounded-lg px-1.5 py-1 bg-white tabular-nums font-semibold" aria-label={`Quantité ${title}`} />
+                <button disabled={min > 0} onClick={() => setEdit((m) => ({ ...m, [id]: 0 }))} className="p-1 rounded-lg text-[#9b9b93] hover:text-[#c7293a] disabled:opacity-30" aria-label="Retirer" title={min > 0 ? 'Déjà reçue en partie' : 'Retirer'}><X size={12} /></button>
+              </div>
+            )
+          })}
+          <div className="flex items-center gap-2 pt-2">
+            <select value={adding} onChange={(e) => setAdding(e.target.value)} className="flex-1 min-w-0 border border-[#e8e4e0] rounded-lg px-2 py-1.5 text-xs bg-white">
+              <option value="">Ajouter une variante…</option>
+              {variants.filter((v) => !(v.id in edit)).sort((a, b) => a.title.localeCompare(b.title) || (a.variantTitle ?? '').localeCompare(b.variantTitle ?? ''))
+                .map((v) => <option key={v.id} value={v.id}>{v.title}{v.variantTitle ? ` — ${v.variantTitle}` : ''}</option>)}
+            </select>
+            <button disabled={!adding} onClick={() => { setEdit((m) => ({ ...m, [adding]: 100 })); setAdding('') }} className={btn + ' disabled:opacity-40'}>Ajouter</button>
+          </div>
+          <div className="flex items-center gap-3 pt-2 flex-wrap">
+            <span className="text-[11px] text-[#6b6b63]">{int(editIds.reduce((a, id) => a + (edit[id] ?? 0), 0))} unités, {eur0(editCost)}</span>
+            <button className="ml-auto text-[11px] text-[#6b6b63]" onClick={() => setMode(null)}>Annuler</button>
+            <button className="px-3 py-1.5 rounded-lg text-xs font-medium bg-[#1a1a2e] text-white"
+              onClick={async () => { if (await act({ action: 'update_lines', orderId: o.id, lines: editIds.map((id) => ({ variantId: id, qty: edit[id] ?? 0 })) })) setMode(null) }}>
+              Enregistrer les lignes
+            </button>
+          </div>
         </div>
       )}
 
@@ -141,7 +198,7 @@ function OrderCard({ o, today, act }: { o: ReorderOrder; today: string; act: Act
   )
 }
 
-export default function OrdersInProgress({ orders, today, act, action }: { orders: ReorderOrder[]; today: string; act: Act; action?: React.ReactNode }) {
+export default function OrdersInProgress({ orders, today, act, action, variants = [], brandLabel = '' }: { orders: ReorderOrder[]; today: string; act: Act; action?: React.ReactNode; variants?: Variant[]; brandLabel?: string }) {
   const open = orders.filter((o) => o.status === 'open').sort((a, b) => a.arrivalOn.localeCompare(b.arrivalOn))
   return (
     <section className="space-y-3">
@@ -151,7 +208,7 @@ export default function OrdersInProgress({ orders, today, act, action }: { order
       </div>
       {open.length === 0
         ? <p className={`${CARD} p-4 text-xs text-[#9b9b93]`}>Aucune commande en cours. Valide un bon de commande ou importe la facture d’une commande passée hors de Steero : elle apparaît ici avec ses dates de production et d’arrivée.</p>
-        : <div className="grid gap-3 grid-cols-1 lg:grid-cols-2">{open.map((o) => <OrderCard key={o.id} o={o} today={today} act={act} />)}</div>}
+        : <div className="grid gap-3 grid-cols-1 lg:grid-cols-2">{open.map((o) => <OrderCard key={o.id} o={o} today={today} act={act} variants={variants} brandLabel={brandLabel} />)}</div>}
     </section>
   )
 }
