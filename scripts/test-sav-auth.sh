@@ -16,9 +16,9 @@ fail=0; n=0
 check() { # METHOD PATH [BODY]
   local method=$1 path=$2 body=${3:-'{}'} code
   if [ "$method" = GET ]; then
-    code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE$path")
+    code=$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' "$BASE$path")
   else
-    code=$(curl -s -o /dev/null -w '%{http_code}' -X "$method" -H 'Content-Type: application/json' -d "$body" "$BASE$path")
+    code=$(curl -s --max-time 30 -o /dev/null -w '%{http_code}' -X "$method" -H 'Content-Type: application/json' -d "$body" "$BASE$path")
   fi
   n=$((n+1))
   if [ "$code" = 401 ]; then echo "  ok   $code  $method $path"; else echo "  FAIL $code  $method $path (attendu 401)"; fail=$((fail+1)); fi
