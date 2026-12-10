@@ -59,11 +59,11 @@ export async function embedMissingExamples(limit = 200): Promise<{ embedded: num
   const sb = createAdminClient()
   const { data, error } = await sb
     .from('sav_history_examples')
-    .select('ticket_id, subject, customer_message')
+    .select('id, subject, customer_message')
     .is('embedding', null)
     .limit(limit)
   if (error) { console.warn('[SAV] embedMissingExamples select:', error.message); return { embedded: 0, remaining: 0 } }
-  const rows = (data ?? []) as { ticket_id: number; subject: string; customer_message: string }[]
+  const rows = (data ?? []) as { id: number; subject: string; customer_message: string }[]
   if (rows.length === 0) return { embedded: 0, remaining: 0 }
 
   let embedded = 0
@@ -76,7 +76,7 @@ export async function embedMissingExamples(limit = 200): Promise<{ embedded: num
     for (let j = 0; j < batch.length; j++) {
       await sb.from('sav_history_examples')
         .update({ embedding: res.vectors[j] })
-        .eq('ticket_id', batch[j].ticket_id)
+        .eq('id', batch[j].id)   // par id : ticket_id n'est unique que par marque
       embedded++
     }
   }
@@ -91,7 +91,7 @@ async function saveHistoryBatch(examples: HistoryExample[], brand = 'moom'): Pro
     const rows = examples.map(e => ({ ...e, brand }))   // tag de marque
     const { error } = await sb
       .from('sav_history_examples')
-      .upsert(rows, { onConflict: 'ticket_id' })
+      .upsert(rows, { onConflict: 'brand,ticket_id' })   // n° Mōom et Bowa se chevauchent
     if (error) console.warn('[SAV] saveHistoryBatch error:', error.message)
   } catch (e) {
     console.warn('[SAV] saveHistoryBatch exception:', e)

@@ -106,7 +106,8 @@ async function saveCursor(cursor: Cursor) {
 async function upsertExamples(rows: { ticket_id: number; subject: string; customer_message: string; agent_reply: string; created_at: string }[]) {
   if (rows.length === 0) return
   const sb = getSb()
-  await sb.from('sav_history_examples').upsert(rows, { onConflict: 'ticket_id' })
+  // Backfill Zendesk Mōom (identifiants ZENDESK_*) : marque explicite pour la clé (brand, ticket_id).
+  await sb.from('sav_history_examples').upsert(rows.map(r => ({ ...r, brand: 'moom' })), { onConflict: 'brand,ticket_id' })
 }
 
 async function totalCount(): Promise<number> {
