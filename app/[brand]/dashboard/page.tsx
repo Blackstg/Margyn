@@ -236,7 +236,8 @@ async function getEurRate(periodMonth: string): Promise<number> {
   }
 }
 
-async function fetchMoomFulfillment(
+async function fetchInvoiceFulfillment(
+  brand: 'moom' | 'krom',
   from: string,
   to: string,
   orderCount: number,
@@ -246,7 +247,7 @@ async function fetchMoomFulfillment(
   // facture), au lieu de diviser un total facturé par le nb de ventes du mois
   // (le mois facturé ≠ le mois vendu → coût/livraison faussé).
   try {
-    const r = await fetch(`/api/margins/fulfillment?brand=moom&from=${from}&to=${to}`)
+    const r = await fetch(`/api/margins/fulfillment?brand=${brand}&from=${from}&to=${to}`)
     if (r.ok) {
       const d = await r.json() as { fulfillment?: number; matched?: number; orders?: number; note?: string }
       // On l'utilise dès qu'il y a des ventes : même sans facture rapprochée, le
@@ -276,7 +277,7 @@ async function fetchMoomFulfillment(
     const { data: cur } = await supabase
       .from('logistician_invoice_summaries')
       .select('invoice_rows')
-      .eq('brand', 'moom')
+      .eq('brand', brand)
       .eq('month', periodMonth)
       .maybeSingle()
 
@@ -298,7 +299,7 @@ async function fetchMoomFulfillment(
     supabase
       .from('logistician_invoice_summaries')
       .select('invoice_rows')
-      .eq('brand', 'moom')
+      .eq('brand', brand)
       .eq('month', prevMonth)
       .maybeSingle(),
     supabase
@@ -306,7 +307,7 @@ async function fetchMoomFulfillment(
       .select('order_count')
       .gte('date', `${prevMonth}-01`)
       .lte('date', `${prevMonth}-31`)
-      .eq('brand', 'moom'),
+      .eq('brand', brand),
   ])
 
   const prevRows = (prevInvoiceRes.data as { invoice_rows?: InvoiceRowLite[] | null } | null)?.invoice_rows
@@ -522,8 +523,9 @@ async function fetchKpiData(brand: Brand, from: string, to: string, days: number
         fulfillment = Math.round(sentinelFulfillment * sentinelRatio) + monthlyFulfillment
       }
     }
-  } else if (brand === 'moom') {
-    const mf = await fetchMoomFulfillment(from, to, snaps.order_count)
+  } else if (brand === 'moom' || brand === 'krom') {
+    // Krom aussi : coût réel facturé par n° de commande (pas le tarif fixe × nb de cmd)
+    const mf = await fetchInvoiceFulfillment(brand, from, to, snaps.order_count)
     if (mf.fulfillment >= 0) {
       fulfillment      = mf.fulfillment
       fulfillment_note = mf.note
