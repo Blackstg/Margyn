@@ -93,13 +93,13 @@ export async function loadReorderInputs(db: Db, brand: string): Promise<ReorderI
 
   const excluded = new Set(exclRows.map((r) => r.product_title))
   const ordered = new Set(orders.filter((o) => o.status === 'open').flatMap((o) => o.lines.map((l) => l.variantId)))
-  // Nouveauté : jamais vendue, sans stock ni commande, et produit en brouillon ou
-  // variante créée dans Shopify il y a moins de NEW_DAYS jours (pas une vieille variante morte).
+  // Nouveauté : jamais vendue, sans stock ni commande, et créée dans Shopify il y a
+  // moins de NEW_DAYS jours, brouillon ou non (un vieux brouillon oublié n'en est pas une).
   const NEW_DAYS = 180
   const newSince = addDays(today, -NEW_DAYS)
   const isNew = (v: (typeof variantRows)[number]) =>
     !sales[v.shopify_variant_id] && (v.stock_quantity ?? 0) <= 0 && !ordered.has(v.shopify_variant_id)
-    && (v.product_status === 'draft' || (!!v.shopify_created_at && v.shopify_created_at.slice(0, 10) >= newSince))
+    && !!v.shopify_created_at && v.shopify_created_at.slice(0, 10) >= newSince
   const variants = variantRows
     .filter((v) => !excluded.has(v.product_title) && !v.product_title.includes(' + '))
     // sans vente sur un an, sans stock et sans commande : rien à piloter (sauf nouveauté)
