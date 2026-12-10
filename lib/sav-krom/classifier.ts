@@ -144,6 +144,7 @@ export async function generateReply(
   senderEmail:   string,
   messages?:     GmailMessage[],
   decision?:     string,
+  orderBlock?:   string | null,   // commande Shopify Krom (+ suivi), cf. orderPromptBlock
 ): Promise<KromReplyResult> {
   const rules = await loadRules()
   const rulesBlock = rules.length > 0
@@ -199,7 +200,7 @@ ${lastClientMsg}
 ━━━ SECTION 2 — CONTEXTE (pour comprendre, ne pas répéter) ━━━
 Catégorie identifiée : ${category}
 
-${isZipchat ? '' : `Historique de la conversation :
+${orderBlock ? `${orderBlock}\n\n` : ''}${isZipchat ? '' : `Historique de la conversation :
 ${priorHistory}
 `}
 ━━━ SECTION 3 — RÈGLES OBLIGATOIRES ━━━

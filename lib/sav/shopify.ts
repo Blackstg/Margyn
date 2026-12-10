@@ -1,19 +1,14 @@
-// ─── Shopify client — SAV multi-marque ───────────────────────────────────────
-// Moom : SHOPIFY_MOOM_SHOP / SHOPIFY_MOOM_ACCESS_TOKEN
-// Bowa : SHOPIFY_BOWA_SHOP / SHOPIFY_BOWA_ACCESS_TOKEN
+// ─── Shopify client — SAV multi-marque (Mōom, Bowa, Krom) ────────────────────
+// Identifiants : tenant_integrations (base) sinon SHOPIFY_<MARQUE>_SHOP /
+// SHOPIFY_<MARQUE>_ACCESS_TOKEN (via shopifyCreds, partagé avec le reste de Steero).
 import type { SavBrand } from './zendesk'
-import { getIntegration, cfgStr } from '@/lib/tenant/integrations'
+import { shopifyCreds } from '@/lib/tenant/integrations'
 
-// Credentials Shopify SAV : d'abord tenant_integrations (base), sinon env (fallback
-// non-cassant tant que les secrets ne sont pas migrés en base).
-async function shopCreds(brand: SavBrand): Promise<{ shop: string | undefined; token: string | undefined }> {
-  const integ = await getIntegration(brand, 'shopify')
-  const envShop  = brand === 'bowa' ? process.env.SHOPIFY_BOWA_SHOP : process.env.SHOPIFY_MOOM_SHOP
-  const envToken = brand === 'bowa' ? process.env.SHOPIFY_BOWA_ACCESS_TOKEN : process.env.SHOPIFY_MOOM_ACCESS_TOKEN
-  return {
-    shop:  cfgStr(integ, 'shop') ?? envShop,
-    token: integ?.secret ?? envToken,
-  }
+export type ShopBrand = SavBrand | 'krom'
+
+async function shopCreds(brand: ShopBrand): Promise<{ shop: string | undefined; token: string | undefined }> {
+  const { shop, token } = await shopifyCreds(brand)
+  return { shop, token }
 }
 
 function baseUrl(shop: string | undefined) {
@@ -33,16 +28,37 @@ export interface OrderProduct {
   price:    string
 }
 
+export interface OrderFulfillment {
+  carrier:            string | null
+  tracking_number:    string | null
+  tracking_url:       string | null
+  estimated_delivery: string | null
+  created_at:         string | null
+}
+
+export interface OrderSummary {
+  order_number: string
+  created_at:   string
+  status_fr:    string
+  total:        string | null
+}
+
 export interface MoomOrder {
   order_number:       string
   status_fr:          string
   financial_status_fr: string
+  // 1er fulfillment (champs historiques, gardés pour l'UI) — voir `fulfillments` pour tous
   carrier:            string | null
   tracking_number:    string | null
   tracking_url:       string | null
   estimated_delivery: string | null
   products:           OrderProduct[]
   created_at:         string
+  fulfillments?:      OrderFulfillment[]
+  // Comment la commande a été trouvée : n° cité par le client, ou e-mail
+  matched_by?:        'numero_cite' | 'email'
+  // Autres commandes récentes du même e-mail (hors celle-ci)
+  other_orders?:      OrderSummary[]
 }
 
 const FULFILLMENT_STATUS_FR: Record<string, string> = {
@@ -70,7 +86,7 @@ export interface CatalogProduct {
   variants: Array<{ title: string; price: string }>
 }
 
-export async function searchCatalog(query: string, brand: SavBrand = 'moom'): Promise<CatalogProduct[]> {
+export async function searchCatalog(query: string, brand: ShopBrand = 'moom'): Promise<CatalogProduct[]> {
   if (!query.trim()) return []
   const { shop, token } = await shopCreds(brand)
   // Shopify title search does partial matching — send the first 100 chars
@@ -125,18 +141,90 @@ function nameApproximatelyMatches(shopifyCustomer: ShopifyCustomer | undefined, 
 
 /** Extrait le premier numéro de commande mentionné dans un texte (#28491, 28491…) */
 function extractOrderNumber(text: string): string | null {
-  const match = text.match(/#?(\d{4,6})\b/)
-  return match ? match[1] : null
+  return extractOrderNumbers(text)[0] ?? null
+}
+
+/**
+ * Numéros de commande candidats cités dans les textes, dans l'ordre (le 1er texte
+ * est prioritaire : dernier message du client, puis sujet). 4 à 6 chiffres,
+ * précédés ou non de « # ». Les nombres collés à d'autres chiffres, les montants
+ * (12,50) et les n° de ticket Zendesk précédés de « demande précédente » sont ignorés.
+ */
+export function extractOrderNumbers(...texts: (string | null | undefined)[]): string[] {
+  const out: string[] = []
+  for (const t of texts) {
+    if (!t) continue
+    const clean = t.replace(/demande pr[ée]c[ée]dente\s*#\d+/gi, '').replace(/previous request\s*#\d+/gi, '')
+    for (const m of clean.matchAll(/(?<![\d.,])#?(\d{4,6})(?![\d.,]\d)/g)) {
+      if (!out.includes(m[1])) out.push(m[1])
+    }
+  }
+  return out
 }
 
 // ─── Order search ─────────────────────────────────────────────────────────────
 
-const ORDER_FIELDS = 'order_number,fulfillment_status,financial_status,fulfillments,line_items,created_at,customer'
+const ORDER_FIELDS = 'order_number,fulfillment_status,financial_status,fulfillments,line_items,created_at,customer,email,total_price'
 
+async function fetchOrders(brand: ShopBrand, query: string): Promise<ShopifyOrder[]> {
+  const { shop, token } = await shopCreds(brand)
+  if (!shop || !token) return []
+  const res = await fetch(`${baseUrl(shop)}/orders.json?${query}&status=any&fields=${ORDER_FIELDS}`, { headers: authHeadersFor(token), cache: 'no-store' })
+  if (!res.ok) throw new Error(`[Shopify/SAV] orders ${res.status}: ${await res.text()}`)
+  const data = await res.json() as { orders?: ShopifyOrder[] }
+  return data.orders ?? []
+}
+
+/**
+ * Commande à fournir au modèle, dans cet ordre :
+ *  1) numéro cité dans le DERNIER message ou le sujet (contrôle : même e-mail que
+ *     le demandeur, ou nom du client retrouvé dans le fil) ;
+ *  2) sinon la commande la plus récente parmi les 5 dernières de l'e-mail.
+ * Tous les fulfillments sont renvoyés, et les autres commandes de l'e-mail en résumé.
+ */
+export async function getOrderContext(
+  email: string,
+  texts: { lastMessage?: string | null; subject?: string | null; thread?: string | null },
+  brand: ShopBrand = 'moom',
+): Promise<MoomOrder | null> {
+  const byEmail = email ? await fetchOrders(brand, `email=${encodeURIComponent(email)}&limit=5`).catch(() => [] as ShopifyOrder[]) : []
+  const nameText = [texts.lastMessage, texts.subject, texts.thread].filter(Boolean).join('\n')
+
+  let chosen: ShopifyOrder | null = null
+  let matched: MoomOrder['matched_by'] = 'email'
+  for (const num of extractOrderNumbers(texts.lastMessage, texts.subject).slice(0, 3)) {
+    // Déjà parmi les commandes de l'e-mail ? (pas d'appel supplémentaire)
+    const own = byEmail.find(o => String(o.order_number) === num)
+    if (own) { chosen = own; matched = 'numero_cite'; break }
+    const [o] = await fetchOrders(brand, `name=${encodeURIComponent(`#${num}`)}&limit=1`).catch(() => [] as ShopifyOrder[])
+    if (!o) continue
+    const sameEmail = !!email && !!o.email && o.email.toLowerCase() === email.toLowerCase()
+    if (sameEmail || nameApproximatelyMatches(o.customer, nameText)) { chosen = o; matched = 'numero_cite'; break }
+    console.warn(`[Shopify/SAV] Commande #${num} citée mais ni l'e-mail ni le nom ne correspondent — ignorée`)
+  }
+  if (!chosen) chosen = byEmail[0] ?? null
+  if (!chosen) return null
+
+  const formatted = formatOrder(chosen)
+  formatted.matched_by = matched
+  const others = byEmail.filter(o => o.order_number !== chosen!.order_number)
+  if (others.length) {
+    formatted.other_orders = others.map(o => ({
+      order_number: `#${o.order_number}`,
+      created_at:   o.created_at,
+      status_fr:    FULFILLMENT_STATUS_FR[o.fulfillment_status ?? 'unfulfilled'] ?? o.fulfillment_status ?? 'Inconnue',
+      total:        o.total_price ?? null,
+    }))
+  }
+  return formatted
+}
+
+// Ancienne recherche (e-mail d'abord, 1 seule commande) — gardée pour la route
+// de test admin. Le SAV utilise getOrderContext.
 export async function getMostRecentOrder(
   email: string,
   messageBody?: string,
-  brand: SavBrand = 'moom',
+  brand: ShopBrand = 'moom',
 ): Promise<MoomOrder | null> {
   const { shop, token } = await shopCreds(brand)
   // ── Tentative 1 : recherche par email ──────────────────────────────────────
@@ -193,7 +281,7 @@ export async function getMostRecentOrder(
 
 // Récupère une commande par son NUMÉRO (ex. 10530), sans vérification de nom —
 // utilisé par la recherche SAV pour retrouver la commande même sans ticket.
-export async function getOrderByNumber(orderNum: string, brand: SavBrand = 'moom'): Promise<MoomOrder | null> {
+export async function getOrderByNumber(orderNum: string, brand: ShopBrand = 'moom'): Promise<MoomOrder | null> {
   const n = orderNum.replace(/^#/, '').trim()
   if (!/^\d+$/.test(n)) return null
   const { shop, token } = await shopCreds(brand)
@@ -211,6 +299,7 @@ interface ShopifyFulfillment {
   tracking_number:  string | null
   tracking_url:     string | null
   estimated_delivery_at: string | null
+  created_at?:      string | null
 }
 
 interface ShopifyLineItem {
@@ -233,7 +322,13 @@ interface ShopifyOrder {
   line_items:         ShopifyLineItem[]
   created_at:         string
   customer?:          ShopifyCustomer
+  email?:             string | null
+  total_price?:       string | null
 }
+
+const fmtDay = (iso: string | null | undefined) => iso
+  ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
+  : null
 
 function formatOrder(o: ShopifyOrder): MoomOrder {
   const fulfillment = o.fulfillments?.[0] ?? null
@@ -256,5 +351,12 @@ function formatOrder(o: ShopifyOrder): MoomOrder {
       price:    li.price,
     })),
     created_at: o.created_at,
+    fulfillments: (o.fulfillments ?? []).map(f => ({
+      carrier:            f.tracking_company ?? null,
+      tracking_number:    f.tracking_number ?? null,
+      tracking_url:       f.tracking_url ?? null,
+      estimated_delivery: fmtDay(f.estimated_delivery_at),
+      created_at:         f.created_at ?? null,
+    })),
   }
 }

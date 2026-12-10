@@ -11,6 +11,7 @@ import { fetchTicketContext } from './zendesk'
 import { findSimilarExamples } from './history'
 import { createAdminClient } from '@/lib/supabase'
 import { lastClientMessage } from './thread'
+import { orderPromptBlock } from './orderPrompt'
 
 const client = new Anthropic()
 
@@ -299,18 +300,8 @@ export async function generateReply(
         ).join('\n\n')
       }\n`
     : ''
-  const orderContext = order
-    ? `Commande la plus récente du client :
-- Numéro : ${order.order_number}
-- Statut livraison : ${order.status_fr}
-- Statut paiement : ${order.financial_status_fr}
-- Transporteur : ${order.carrier ?? 'Non renseigné'}
-- Numéro de suivi : ${order.tracking_number ?? 'Non disponible'}
-- URL de suivi : ${order.tracking_url ?? 'Non disponible'}
-- Livraison estimée : ${order.estimated_delivery ?? 'Non renseignée'}
-- Produits : ${order.products.map((p) => `${p.quantity}× ${p.name} (${p.price}€)`).join(', ')}
-- Date de commande : ${new Date(order.created_at).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}`
-    : 'Aucune commande trouvée pour cet email.'
+  // Commande : n° cité par le client en priorité, tous les envois, autres commandes.
+  const orderContext = orderPromptBlock(order)
 
   // ── Catalog lookup for modification_commande ──────────────────────────────
   // Search Shopify for the product the client wants to switch to, so Claude

@@ -5,6 +5,19 @@ import { getUnreadThreads, getThreadMessages, sendReply, markThreadRead, archive
 import { classifyEmail, generateReply } from './classifier'
 import type { KromCategory, ReplyAction, KromDecisionOption } from './classifier'
 import { createAdminClient } from '@/lib/supabase'
+import { getOrderContext } from '@/lib/sav/shopify'
+import { orderPromptBlock } from '@/lib/sav/orderPrompt'
+
+// Commande Shopify Krom du client (n° cité dans le dernier message / le sujet,
+// sinon e-mail de l'expéditeur), mise en forme pour le prompt. Krom n'avait
+// aucune commande dans le prompt jusqu'ici.
+export async function kromOrderBlock(senderEmail: string, lastMessage: string, subject: string): Promise<string> {
+  const order = await getOrderContext(senderEmail, { lastMessage, subject }, 'krom').catch(err => {
+    console.warn('[SAV-Krom] getOrderContext échoué:', err)
+    return null
+  })
+  return orderPromptBlock(order)
+}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -148,8 +161,9 @@ export async function processOneThread(
     }
   }
 
-  // Generate reply draft
-  const finalReply = await generateReply(subject, body, classification.category, senderEmail, messages)
+  // Generate reply draft (avec la commande Shopify Krom)
+  const orderBlock = await kromOrderBlock(senderEmail, lastClientBody, subject)
+  const finalReply = await generateReply(subject, body, classification.category, senderEmail, messages, undefined, orderBlock)
 
   return {
     thread_id:          threadId,

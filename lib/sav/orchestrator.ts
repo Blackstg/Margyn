@@ -6,7 +6,7 @@
 
 import { getNewTickets, getRequesterEmail, postReply, escalateTicket, tagTicket, ticketHasTag, getTicketComments, fetchTicketContext } from './zendesk'
 import type { SavBrand, CommentItem } from './zendesk'
-import { getMostRecentOrder } from './shopify'
+import { getOrderContext } from './shopify'
 import { classifyTicket, generateReply, detectPhishing } from './classifier'
 import { lastClientMessage, followUpTicketId } from './thread'
 import type { TicketCategory, ReplyAction, DecisionOption } from './classifier'
@@ -357,8 +357,9 @@ export async function processOneTicket(
   }
 
   // Shopify order fetch (needs email, which is now resolved)
+  // Numéro cité dans le dernier message / le sujet d'abord, sinon commandes de l'e-mail.
   const [shopifyOrder] = await Promise.allSettled([
-    getMostRecentOrder(email, `${subject}\n${description}`, brand),
+    getOrderContext(email, { lastMessage: lastMsg, subject, thread: description }, brand),
   ])
 
   const order: MoomOrder | null =

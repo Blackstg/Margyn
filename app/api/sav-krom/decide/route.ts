@@ -6,6 +6,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { generateReply } from '@/lib/sav-krom/classifier'
 import type { KromCategory } from '@/lib/sav-krom/classifier'
 import { getThreadMessages } from '@/lib/sav-krom/gmail'
+import { kromOrderBlock } from '@/lib/sav-krom/orchestrator'
 import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
@@ -41,7 +42,10 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const result = await generateReply(subject, emailBody, category, sender_email, messages, decision_label)
+    const clientMsgs = (messages ?? []).filter(m => m.is_client)
+    const lastMsg = clientMsgs[clientMsgs.length - 1]?.body ?? emailBody ?? ''
+    const orderBlock = await kromOrderBlock(sender_email, lastMsg, subject)
+    const result = await generateReply(subject, emailBody, category, sender_email, messages, decision_label, orderBlock)
     return NextResponse.json({ body: result.body, solved: result.solved, situation_detectee: result.situation_detectee })
   } catch (err) {
     console.error('[SAV-Krom] decide error:', err)
