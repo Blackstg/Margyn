@@ -4,6 +4,7 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -14,7 +15,9 @@ interface KromRule {
   created_at: string
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'read')
+  if (denied) return denied
   try {
     const supabase = createAdminClient()
     const { data, error } = await supabase
@@ -32,6 +35,8 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'write')
+  if (denied) return denied
   let body: { rule?: string }
   try { body = await req.json() }
   catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
@@ -42,10 +47,12 @@ export async function POST(req: NextRequest) {
   const supabase = createAdminClient()
   const { error } = await supabase.from('sav_krom_rules').insert({ content, active: true })
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return GET()
+  return GET(req)
 }
 
 export async function DELETE(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'write')
+  if (denied) return denied
   let body: { index?: number }
   try { body = await req.json() }
   catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
@@ -68,5 +75,5 @@ export async function DELETE(req: NextRequest) {
     .eq('id', rows[body.index].id)
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return GET()
+  return GET(req)
 }

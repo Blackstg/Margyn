@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -22,6 +23,8 @@ async function upsertAssign(
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   const sb = createAdminClient()
   const brand = savBrandFromRequest(req)
   // On tente de récupérer aussi qui a affecté (updated_by) et quand (updated_at).
@@ -46,6 +49,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   const body = await req.json().catch(() => ({})) as { ticket_id?: number; assignee?: string | null; updated_by?: string; claim?: boolean }
   const ticket_id = Number(body.ticket_id)
   if (!ticket_id) return NextResponse.json({ error: 'ticket_id requis' }, { status: 400 })

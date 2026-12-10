@@ -4,12 +4,16 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
+import { savGuard } from '@/lib/sav/auth'
+import { savBrandFromRequest } from '@/lib/sav/brand'
 
 export const dynamic = 'force-dynamic'
 
 const client = new Anthropic()
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   let body: { current_draft: string }
 
   try { body = await req.json() }

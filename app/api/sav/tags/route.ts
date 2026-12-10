@@ -5,10 +5,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   const sb = createAdminClient()
   const brand = savBrandFromRequest(req)
   const { data, error } = await sb.from('sav_ticket_tags').select('ticket_id, tag').eq('brand', brand)
@@ -22,6 +25,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   const body = await req.json().catch(() => ({})) as { ticket_id?: number; tag?: string; on?: boolean }
   const ticket_id = Number(body.ticket_id)
   const tag = (body.tag ?? '').toString().trim()

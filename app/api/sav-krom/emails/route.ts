@@ -1,12 +1,15 @@
 // GET /api/sav-krom/emails — liste les threads Gmail non traités (pas d'IA)
 
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 import { getRawThreadList } from '@/lib/sav-krom/orchestrator'
 import { createAdminClient } from '@/lib/supabase'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
-async function handle() {
+async function handle(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'read')
+  if (denied) return denied
   try {
     // Check env vars first
     if (!process.env.KROM_GMAIL_CLIENT_ID || !process.env.KROM_GMAIL_CLIENT_SECRET || !process.env.KROM_GMAIL_REFRESH_TOKEN) {

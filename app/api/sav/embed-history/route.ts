@@ -3,19 +3,19 @@
 // Un cron le déclenche aussi périodiquement pour rattraper les nouveaux imports.
 import { NextRequest, NextResponse } from 'next/server'
 import { embedMissingExamples } from '@/lib/sav/history'
+import { isCronRequest, savGuard } from '@/lib/sav/auth'
+import { savBrandFromRequest } from '@/lib/sav/brand'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
 
-function authorized(req: NextRequest): boolean {
-  if (!process.env.CRON_SECRET) return true
-  const h = req.headers.get('authorization') ?? ''
-  const t = h.startsWith('Bearer ') ? h.slice(7) : h
-  return t === process.env.CRON_SECRET || req.headers.get('x-vercel-cron') === '1'
-}
 
 async function handle(req: NextRequest) {
-  if (!authorized(req)) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
+  // Cron Vercel (Bearer CRON_SECRET) ou admin connecté. Fermé si CRON_SECRET n'est pas défini.
+  if (!isCronRequest(req)) {
+    const denied = await savGuard(req, savBrandFromRequest(req), 'admin')
+    if (denied) return denied
+  }
   try {
     // Boucle jusqu'à tout embarquer (ou ~4 min de budget), pour un backfill en 1 appel.
     const deadline = Date.now() + 4 * 60_000

@@ -3,10 +3,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { processOneTicket } from '@/lib/sav/orchestrator'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   try {
     const { ticket_id, subject, description, created_at, requester_id, status } =
       await req.json() as {

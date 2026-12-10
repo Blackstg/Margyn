@@ -10,10 +10,13 @@ import { savBrandFromRequest } from '@/lib/sav/brand'
 import type { TicketCategory } from '@/lib/sav/classifier'
 import type { MoomOrder } from '@/lib/sav/shopify'
 import { getTicketComments } from '@/lib/sav/zendesk'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   let body: {
     subject:        string
     description:    string

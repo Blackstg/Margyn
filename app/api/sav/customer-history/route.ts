@@ -4,10 +4,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getCustomerTickets, getTicketComments } from '@/lib/sav/zendesk'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   const email   = req.nextUrl.searchParams.get('email')?.trim()
   const exclude = parseInt(req.nextUrl.searchParams.get('exclude') ?? '0', 10) || undefined
   const withComments = req.nextUrl.searchParams.get('comments') === '1'

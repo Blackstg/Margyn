@@ -4,10 +4,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getRawTicketList } from '@/lib/sav/orchestrator'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 async function handle(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   try {
     const tickets = await getRawTicketList(savBrandFromRequest(req))
     return NextResponse.json({ tickets, count: tickets.length })

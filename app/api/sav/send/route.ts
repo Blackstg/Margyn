@@ -11,6 +11,7 @@ import type { ReplyAction } from '@/lib/sav/classifier'
 import { getBonRetourToken } from '@/lib/sav/bon-retour'
 import { savBrandFromRequest } from '@/lib/sav/brand'
 import { personalizeReply } from '@/lib/sav/signature'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,6 +33,8 @@ async function currentAgent(): Promise<{ name: string; role: string; email: stri
 }
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   let body: {
     ticket_id:  number
     reply_body: string

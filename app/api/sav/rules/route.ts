@@ -12,6 +12,7 @@ import { savBrandFromRequest } from '@/lib/sav/brand'
 import type { SavBrand } from '@/lib/sav/zendesk'
 import fs from 'fs'
 import path from 'path'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -61,10 +62,14 @@ async function listRules(brand: SavBrand) {
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   return listRules(savBrandFromRequest(req))
 }
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   const brand = savBrandFromRequest(req)
   let body: { rule?: string }
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }
@@ -78,6 +83,8 @@ export async function POST(req: NextRequest) {
 }
 
 export async function DELETE(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   const brand = savBrandFromRequest(req)
   let body: { id?: number; index?: number }
   try { body = await req.json() } catch { return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 }) }

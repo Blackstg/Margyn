@@ -3,10 +3,13 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { getAttachmentData } from '@/lib/sav-krom/gmail'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'read')
+  if (denied) return denied
   const messageId    = req.nextUrl.searchParams.get('message_id')
   const attachmentId = req.nextUrl.searchParams.get('attachment_id')
   const mimeType     = req.nextUrl.searchParams.get('mime_type') ?? 'application/octet-stream'

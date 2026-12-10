@@ -6,12 +6,15 @@ import { NextRequest, NextResponse } from 'next/server'
 import { savBrandFromRequest } from '@/lib/sav/brand'
 import { getTicketComments, addInternalNote, type SavBrand } from '@/lib/sav/zendesk'
 import { resendFrom } from '@/lib/tenant/integrations'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   const brand = savBrandFromRequest(req)
   const body = await req.json().catch(() => ({})) as {
     ticket_id?: number; to?: string; note?: string; customer_email?: string; subject?: string; requester_id?: number

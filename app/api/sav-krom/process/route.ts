@@ -2,11 +2,14 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { processOneThread } from '@/lib/sav-krom/orchestrator'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'read')
+  if (denied) return denied
   let body: {
     thread_id:     string
     subject:       string

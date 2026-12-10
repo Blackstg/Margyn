@@ -6,10 +6,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { generateReply } from '@/lib/sav-krom/classifier'
 import type { KromCategory } from '@/lib/sav-krom/classifier'
 import { getThreadMessages } from '@/lib/sav-krom/gmail'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'read')
+  if (denied) return denied
   let body: {
     thread_id:      string
     subject:        string

@@ -2,10 +2,13 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { sendValidatedReply, markThreadProcessed, logKromAction } from '@/lib/sav-krom/orchestrator'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'write')
+  if (denied) return denied
   let body: {
     thread_id:         string
     to_email:          string

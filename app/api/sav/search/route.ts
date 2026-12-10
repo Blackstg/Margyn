@@ -4,10 +4,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { searchTickets, getRequesterEmail } from '@/lib/sav/zendesk'
 import { getOrderByNumber } from '@/lib/sav/shopify'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   const q = (req.nextUrl.searchParams.get('q') ?? '').trim()
   if (q.length < 2) return NextResponse.json({ tickets: [] })
   const brand = savBrandFromRequest(req)

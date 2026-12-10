@@ -4,8 +4,11 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
+import { savGuard } from '@/lib/sav/auth'
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'read')
+  if (denied) return denied
   const body = await req.json() as {
     thread_id:          string
     action:             'sent' | 'escalated' | 'archived'
@@ -34,6 +37,8 @@ export async function POST(req: NextRequest) {
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, 'krom', 'admin')
+  if (denied) return denied
   const days = parseInt(req.nextUrl.searchParams.get('days') ?? '7', 10)
 
   const sb = createAdminClient()

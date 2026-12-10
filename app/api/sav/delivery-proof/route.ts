@@ -6,6 +6,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
 import { createServerClient } from '@supabase/auth-helpers-nextjs'
 import { cookies } from 'next/headers'
+import { savGuard } from '@/lib/sav/auth'
+import { savBrandFromRequest } from '@/lib/sav/brand'
 
 export const dynamic = 'force-dynamic'
 export const fetchCache = 'force-no-store'
@@ -24,6 +26,8 @@ async function signedIn(): Promise<boolean> {
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   // Adresses, téléphones, signatures : réservé aux comptes connectés
   if (!(await signedIn())) return NextResponse.json({ stops: [], error: 'Non connecté' }, { status: 401 })
   const email = (req.nextUrl.searchParams.get('email') ?? '').trim()

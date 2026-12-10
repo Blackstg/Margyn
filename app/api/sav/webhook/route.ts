@@ -23,14 +23,14 @@ export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
   // ── Vérification du secret webhook ───────────────────────────────────────
+  // Secret OBLIGATOIRE : sans ZENDESK_WEBHOOK_SECRET configuré, la route refuse tout
+  // (avant, elle était ouverte à n'importe qui quand le secret n'était pas défini).
   const secret = process.env.ZENDESK_WEBHOOK_SECRET
-  if (secret) {
-    const authHeader = req.headers.get('authorization') ?? ''
-    const provided   = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader
-    if (provided !== secret) {
-      console.warn('[SAV webhook] Unauthorized — bad secret')
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+  const authHeader = req.headers.get('authorization') ?? ''
+  const provided   = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader
+  if (!secret || provided !== secret) {
+    console.warn(`[SAV webhook] Unauthorized — ${secret ? 'bad secret' : 'ZENDESK_WEBHOOK_SECRET non configuré'}`)
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
   // ── Parse payload ────────────────────────────────────────────────────────

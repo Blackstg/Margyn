@@ -5,10 +5,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createOutboundTicket } from '@/lib/sav/zendesk'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   try {
     const { to_email, subject, body, customer_name } = await req.json() as {
       to_email:      string

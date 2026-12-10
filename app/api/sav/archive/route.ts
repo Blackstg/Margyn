@@ -10,6 +10,7 @@ import { archiveTicket } from '@/lib/sav/zendesk'
 import { savBrandFromRequest } from '@/lib/sav/brand'
 import { markTicketProcessed } from '@/lib/sav/orchestrator'
 import { createAdminClient } from '@/lib/supabase'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -28,6 +29,8 @@ async function currentAgentEmail(): Promise<string> {
 }
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   let body: { ticket_id?: number; category?: string }
   try { body = await req.json() }
   catch { return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }) }

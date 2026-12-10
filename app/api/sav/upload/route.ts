@@ -17,6 +17,8 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { savGuard } from '@/lib/sav/auth'
+import { savBrandFromRequest } from '@/lib/sav/brand'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
@@ -69,6 +71,8 @@ async function pushToZendesk(req: NextRequest, name: string, type: string, body:
 }
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'write')
+  if (denied) return denied
   const ctype = req.headers.get('content-type') ?? ''
 
   // ── Étape 1 : URL d'upload signée ──

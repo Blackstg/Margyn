@@ -3,10 +3,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { savBrandFromRequest } from '@/lib/sav/brand'
 import { fetchZendeskAttachment } from '@/lib/sav/zendesk'
+import { savGuard } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   const url = req.nextUrl.searchParams.get('url')
   if (!url) return NextResponse.json({ error: 'url requise' }, { status: 400 })
   const brand = savBrandFromRequest(req)

@@ -6,10 +6,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase'
 import { savBrandFromRequest } from '@/lib/sav/brand'
+import { savGuard } from '@/lib/sav/auth'
 
 // ── POST — log one action ─────────────────────────────────────────────────────
 
 export async function POST(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
+  if (denied) return denied
   const body = await req.json() as {
     ticket_id:          number
     action:             string
@@ -78,6 +81,8 @@ function nextDayStr(dayStr: string): string {
 }
 
 export async function GET(req: NextRequest) {
+  const denied = await savGuard(req, savBrandFromRequest(req), 'admin')
+  if (denied) return denied
   const range     = req.nextUrl.searchParams.get('range') ?? ''   // 'today' | ''
   const dayParam  = req.nextUrl.searchParams.get('day') ?? ''      // 'YYYY-MM-DD' | ''
   const days      = parseInt(req.nextUrl.searchParams.get('days') ?? '7', 10)
