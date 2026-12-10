@@ -4,10 +4,11 @@
 //   - Semi-auto (default): classify + draft reply, return for human validation
 //   - Auto: classify + draft + post reply immediately (for high-confidence auto_reply)
 
-import { getNewTickets, getRequesterEmail, postReply, escalateTicket, tagTicket, ticketHasTag, getTicketComments } from './zendesk'
-import type { SavBrand } from './zendesk'
+import { getNewTickets, getRequesterEmail, postReply, escalateTicket, tagTicket, ticketHasTag, getTicketComments, fetchTicketContext } from './zendesk'
+import type { SavBrand, CommentItem } from './zendesk'
 import { getMostRecentOrder } from './shopify'
 import { classifyTicket, generateReply, detectPhishing } from './classifier'
+import { lastClientMessage, followUpTicketId } from './thread'
 import type { TicketCategory, ReplyAction, DecisionOption } from './classifier'
 import type { MoomOrder } from './shopify'
 import { createAdminClient } from '@/lib/supabase'
@@ -303,21 +304,33 @@ export async function processOneTicket(
   ticketStatus: 'new' | 'open' | 'pending' = 'open',
   brand: SavBrand = 'moom',
 ): Promise<ProcessedTicket> {
-  // Run email fetch + classification in parallel (email is needed for phishing
-  // check and Shopify lookup, but classification doesn't need it)
-  const [emailResult, classification] = await Promise.allSettled([
+  // 1) Email du demandeur + fil complet AVANT de classifier : la classification
+  //    porte sur le DERNIER message du client (ticket.description = le premier).
+  const [emailResult, commentsResult] = await Promise.allSettled([
     getRequesterEmail(requesterId, brand),
-    classifyTicket(subject, description, brand),
+    getTicketComments(ticketId, requesterId, brand),
   ])
-
   if (emailResult.status === 'rejected') throw new Error(`[SAV] getRequesterEmail failed: ${emailResult.reason}`)
-  if (classification.status === 'rejected') throw new Error(`[SAV] classifyTicket failed: ${classification.reason}`)
-
   const email = emailResult.value
-  const cls   = classification.value
+  let comments: CommentItem[] | undefined
+  if (commentsResult.status === 'fulfilled') {
+    comments = commentsResult.value
+    console.log(`[SAV] processOneTicket #${ticketId} — ${comments.length} commentaire(s) récupéré(s)`)
+  } else {
+    console.warn(`[SAV] processOneTicket #${ticketId} — getTicketComments échoué:`, commentsResult.reason)
+  }
+  const lastMsg = lastClientMessage(comments, description)
+
+  // 2) Ticket « de suivi » (« Ceci est un suivi concernant votre demande précédente
+  //    #X ») : on charge le ticket X pour comprendre la situation avant de classer.
+  const prevId = followUpTicketId(subject, description, lastMsg)
+  const prevContext = prevId ? await fetchTicketContext(prevId, brand).catch(() => null) : null
+
+  // 3) Classification sur le dernier message (+ contexte du ticket précédent).
+  const cls = await classifyTicket(subject, lastMsg, brand, prevContext)
 
   // ─── Phishing fast-path ───────────────────────────────────────────────────
-  const phishing = detectPhishing(email, subject, description)
+  const phishing = detectPhishing(email, subject, `${description}\n${lastMsg}`)
   if (phishing) {
     console.warn(`[SAV] Phishing détecté ticket #${ticketId} — signaux:`, phishing.signals)
     tagTicket(ticketId, ['phishing'], brand).catch((err) =>
@@ -412,17 +425,6 @@ export async function processOneTicket(
       decision_options: cls.decision_options ?? [],
       ...(partnershipEmailSent !== undefined && { partnership_email_sent: partnershipEmailSent }),
     }
-  }
-
-  // Fetch the full conversation thread so generateReply can:
-  // a) answer the correct (latest) client message
-  // b) detect references to previous tickets (#XXXXX) anywhere in the thread
-  let comments
-  try {
-    comments = await getTicketComments(ticketId, requesterId, brand)
-    console.log(`[SAV] processOneTicket #${ticketId} — ${comments.length} commentaire(s) récupéré(s)`)
-  } catch (err) {
-    console.warn(`[SAV] processOneTicket #${ticketId} — getTicketComments échoué:`, err)
   }
 
   // Generate reply draft

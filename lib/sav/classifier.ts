@@ -10,6 +10,7 @@ import type { CommentItem, SavBrand } from './zendesk'
 import { fetchTicketContext } from './zendesk'
 import { findSimilarExamples } from './history'
 import { createAdminClient } from '@/lib/supabase'
+import { lastClientMessage } from './thread'
 
 const client = new Anthropic()
 
@@ -181,10 +182,13 @@ const CATEGORY_DESCRIPTIONS: Record<TicketCategory, string> = {
   autre:                   'Tout autre sujet ne rentrant pas dans les catégories ci-dessus',
 }
 
+// `message` = DERNIER message du client (et non ticket.description, qui est le
+// premier). `context` = ticket précédent quand le ticket est un « suivi ».
 export async function classifyTicket(
   subject: string,
-  description: string,
+  message: string,
   brand: SavBrand = 'moom',
+  context?: string | null,
 ): Promise<ClassificationResult> {
   const categoriesList = Object.entries(CATEGORY_DESCRIPTIONS)
     .map(([k, v]) => `- ${k}: ${v}`)
@@ -198,8 +202,8 @@ ${categoriesList}
 
 Ticket SAV :
 Sujet : ${subject}
-Message : ${description}
-
+Dernier message du client : ${message}
+${context ? `\nContexte — ticket précédent du client (pour comprendre ; classe d'après le DERNIER message) :\n${context.slice(0, 2500)}\n` : ''}
 Réponds UNIQUEMENT avec un objet JSON valide (sans markdown, sans backticks) avec ces champs :
 {
   "category": "<une des catégories>",
@@ -262,7 +266,10 @@ export async function generateReply(
 
   // RAG multi-marque : on récupère les réponses passées de LA MÊME marque
   // (cloisonnement). Bowa ne pioche donc jamais dans les réponses Moom.
-  const similarExamples = await findSimilarExamples(subject, description, 5, category, brand)
+  // Recherche d'exemples sur le DERNIER message client (pas sur la description,
+  // qui est le premier message du ticket).
+  const lastMsgForSearch = lastClientMessage(comments, description)
+  const similarExamples = await findSimilarExamples(subject, lastMsgForSearch, 5, category, brand)
   if (similarExamples.length > 0) {
     console.log(
       `[SAV] findSimilarExamples — ${similarExamples.length} exemple(s) trouvé(s) pour "${subject.slice(0, 60)}" :`,
