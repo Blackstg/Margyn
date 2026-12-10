@@ -34,6 +34,16 @@ test('orderPromptBlock : tous les envois et les autres commandes', () => {
   assert.match(block, /#34589 du .* \(En préparation, 59\.00 €\)/)
 })
 
+test('orderPromptBlock : jamais YunExpress ni son lien', () => {
+  const block = orderPromptBlock({
+    order_number: '#1', status_fr: 'Expédiée', financial_status_fr: 'Payée', carrier: 'YunExpress', tracking_number: 'YT1',
+    tracking_url: 'https://www.yuntrack.com/parcelTracking?id=YT1', estimated_delivery: null, products: [], created_at: '2026-12-01T10:00:00Z',
+    fulfillments: [{ carrier: 'YunExpress', tracking_number: 'YT1', tracking_url: 'https://www.yuntrack.com/parcelTracking?id=YT1', estimated_delivery: null, created_at: null }],
+  })
+  assert.doesNotMatch(block, /yunexpress|yuntrack/i)
+  assert.match(block, /transporteur non renseigné, n° de suivi YT1/)
+})
+
 test('orderPromptBlock : aucune commande', () => {
   assert.match(orderPromptBlock(null), /Aucune commande trouvée/)
 })

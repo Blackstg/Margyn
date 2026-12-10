@@ -1,6 +1,11 @@
 // Bloc « commande » injecté dans le prompt de génération (Mōom, Bowa, Krom).
 // Pur (pas d'appel réseau) → testable.
 import type { MoomOrder } from './shopify'
+import { localCarrier } from '@/lib/tracking/display'
+
+// Jamais YunExpress (ni son lien) dans ce qui est montré au modèle : transporteur local seulement.
+const carrierName = (c: string | null | undefined) => localCarrier(c ?? null)
+const safeUrl = (u: string | null | undefined) => (u && !/yunexpress|yuntrack/i.test(u) ? u : null)
 
 const fmtDay = (iso: string | null | undefined) => iso
   ? new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -29,8 +34,9 @@ export function orderPromptBlock(order: MoomOrder | null | undefined, extraLines
   } else {
     fs.forEach((f, i) => {
       const label = fs.length > 1 ? `- Envoi ${i + 1}/${fs.length}` : '- Envoi'
-      lines.push(`${label} : transporteur ${f.carrier ?? 'non renseigné'}, n° de suivi ${f.tracking_number ?? 'non disponible'}`
-        + (f.tracking_url ? `, URL ${f.tracking_url}` : '')
+      const url = safeUrl(f.tracking_url)
+      lines.push(`${label} : transporteur ${carrierName(f.carrier) ?? 'non renseigné'}, n° de suivi ${f.tracking_number ?? 'non disponible'}`
+        + (url ? `, URL ${url}` : '')
         + (f.created_at ? `, expédié le ${fmtDay(f.created_at)}` : '')
         + (f.estimated_delivery ? `, livraison estimée ${f.estimated_delivery}` : ''))
     })

@@ -7,16 +7,19 @@ import type { KromCategory, ReplyAction, KromDecisionOption } from './classifier
 import { createAdminClient } from '@/lib/supabase'
 import { getOrderContext } from '@/lib/sav/shopify'
 import { orderPromptBlock } from '@/lib/sav/orderPrompt'
+import { shipmentLines } from '@/lib/sav/tracking'
 
 // Commande Shopify Krom du client (n° cité dans le dernier message / le sujet,
-// sinon e-mail de l'expéditeur), mise en forme pour le prompt. Krom n'avait
-// aucune commande dans le prompt jusqu'ici.
+// sinon e-mail de l'expéditeur) + suivi Steero, mis en forme pour le prompt.
+// Krom n'avait aucune commande dans le prompt jusqu'ici.
 export async function kromOrderBlock(senderEmail: string, lastMessage: string, subject: string): Promise<string> {
   const order = await getOrderContext(senderEmail, { lastMessage, subject }, 'krom').catch(err => {
     console.warn('[SAV-Krom] getOrderContext échoué:', err)
     return null
   })
-  return orderPromptBlock(order)
+  if (!order) return orderPromptBlock(null)
+  const lines = await shipmentLines('krom', order.order_number, (order.fulfillments ?? []).map(f => f.tracking_number ?? '').filter(Boolean))
+  return orderPromptBlock(order, lines)
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────

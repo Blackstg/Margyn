@@ -12,6 +12,7 @@ import { findSimilarExamples } from './history'
 import { createAdminClient } from '@/lib/supabase'
 import { lastClientMessage } from './thread'
 import { orderPromptBlock } from './orderPrompt'
+import { shipmentLines } from './tracking'
 
 const client = new Anthropic()
 
@@ -300,8 +301,12 @@ export async function generateReply(
         ).join('\n\n')
       }\n`
     : ''
-  // Commande : n° cité par le client en priorité, tous les envois, autres commandes.
-  const orderContext = orderPromptBlock(order)
+  // Commande : n° cité par le client en priorité, tous les envois, autres commandes,
+  // + suivi réel (Mōom : suivi Steero transporteur ; Bowa : tournée Delivery).
+  const shipLines = order
+    ? await shipmentLines(brand, order.order_number, (order.fulfillments ?? []).map(f => f.tracking_number ?? '').filter(Boolean))
+    : []
+  const orderContext = orderPromptBlock(order, shipLines)
 
   // ── Catalog lookup for modification_commande ──────────────────────────────
   // Search Shopify for the product the client wants to switch to, so Claude
