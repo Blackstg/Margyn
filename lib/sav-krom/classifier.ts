@@ -3,6 +3,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import { createAdminClient } from '@/lib/supabase'
 import type { GmailMessage } from './gmail'
+import { normalizeClassification } from '@/lib/sav/parse'
 
 const client = new Anthropic()
 
@@ -130,9 +131,8 @@ Règles pour "decision_options" (seulement si needs_decision=true, 2 à 4 option
   })
 
   const text = (msg.content[0] as { type: string; text: string }).text.trim()
-  const result = parseJsonSafe<KromClassification>(text)
-  if (!result.decision_options) result.decision_options = []
-  return result
+  // JSON invalide ou catégorie inconnue → « autre » + décision humaine (plus d'erreur 500).
+  return normalizeClassification(text, Object.keys(CAT_DESCRIPTIONS) as KromCategory[], 'autre')
 }
 
 // ─── Reply generator ──────────────────────────────────────────────────────────

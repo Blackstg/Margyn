@@ -13,6 +13,7 @@ import { createAdminClient } from '@/lib/supabase'
 import { lastClientMessage } from './thread'
 import { orderPromptBlock } from './orderPrompt'
 import { shipmentLines } from './tracking'
+import { normalizeClassification } from './parse'
 
 const client = new Anthropic()
 
@@ -250,9 +251,11 @@ Règles pour "decision_options" (seulement si needs_decision=true, 2 à 4 option
   })
 
   const text = (msg.content[0] as { type: string; text: string }).text.trim()
-  const result = parseJsonSafe<ClassificationResult>(text)
-  // Ensure arrays are always present
-  if (!result.decision_options) result.decision_options = []
+  // JSON invalide ou catégorie inconnue → « autre » + décision humaine (plus d'erreur 500).
+  const result = normalizeClassification(text, Object.keys(CATEGORY_DESCRIPTIONS) as TicketCategory[], 'autre')
+  if (result.confidence === 0 && result.needs_decision && result.reason.startsWith('Classification automatique impossible')) {
+    console.warn(`[SAV] classifyTicket — sortie invalide du modèle : ${text.slice(0, 300)}`)
+  }
   return result
 }
 
