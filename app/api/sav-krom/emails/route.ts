@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getRawThreadList } from '@/lib/sav-krom/orchestrator'
 import { createAdminClient } from '@/lib/supabase'
 import { savGuard } from '@/lib/sav/auth'
+import { gmailErrorPayload } from '@/lib/sav-krom/gmailAuth'
 
 export const dynamic = 'force-dynamic'
 
@@ -38,11 +39,10 @@ async function handle(req: NextRequest) {
     })
   } catch (err) {
     console.error('[SAV-Krom] getRawThreadList error:', err)
-    const msg = err instanceof Error ? err.message : String(err)
-    return NextResponse.json(
-      { error: msg, threads: [] },
-      { status: 500 }
-    )
+    // invalid_grant → 503 + code « gmail_reconnect_required » : la page affiche le
+    // bandeau « Connexion Gmail expirée » au lieu de l'erreur brute.
+    const { status, body } = gmailErrorPayload(err)
+    return NextResponse.json({ ...body, threads: [] }, { status })
   }
 }
 

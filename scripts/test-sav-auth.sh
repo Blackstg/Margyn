@@ -71,6 +71,9 @@ check GET    "/api/sav-krom/rules"
 check POST   "/api/sav-krom/rules"     '{"rule":"x"}'
 check DELETE "/api/sav-krom/rules"     '{"index":0}'
 check GET    "/api/sav-krom/actions"
+check GET    "/api/sav-krom/gmail/start"
+check GET    "/api/sav-krom/gmail/start?status=1"
+check GET    "/api/sav-krom/gmail/callback?code=x&state=x"
 check POST   "/api/sav-krom/actions"   '{"thread_id":"x","action":"sent"}'
 
 echo; echo "$((n-fail))/$n routes renvoient 401 sans session"

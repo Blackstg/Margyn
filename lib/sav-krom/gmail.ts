@@ -1,34 +1,20 @@
 // ─── Gmail client — Krom Water SAV ───────────────────────────────────────────
-// Auth : OAuth2 avec refresh token long-lived (pas de serveur d'auth nécessaire).
-//
-// Variables d'environnement requises :
-//   KROM_GMAIL_CLIENT_ID        — OAuth2 Client ID (Google Cloud Console)
-//   KROM_GMAIL_CLIENT_SECRET    — OAuth2 Client Secret
-//   KROM_GMAIL_REFRESH_TOKEN    — Refresh token (voir README ci-dessous)
-//
-// ─── Obtenir le refresh token ─────────────────────────────────────────────────
-// 1. Google Cloud Console → Credentials → Create OAuth 2.0 Client ID (Desktop app)
-// 2. Télécharger le JSON credentials
-// 3. Lancer le script OAuth playground ou utiliser :
-//    npx ts-node scripts/gmail-auth.ts
-//    (voir lib/sav-krom/README-oauth.md pour le script complet)
-// 4. Copier le refresh_token dans les env vars Vercel
-
+// Auth : OAuth2. Le refresh token vient de la base (bouton « Reconnecter Gmail »
+// de la page SAV Krom, voir lib/sav-krom/gmailAuth.ts), avec repli sur la
+// variable KROM_GMAIL_REFRESH_TOKEN tant que la base est vide.
+//   KROM_GMAIL_CLIENT_ID / KROM_GMAIL_CLIENT_SECRET — client OAuth Google Cloud
 import { google } from 'googleapis'
+import { gmailRefreshToken, oauthClient } from './gmailAuth'
 
-function getOAuth2Client() {
-  const oauth2 = new google.auth.OAuth2(
-    process.env.KROM_GMAIL_CLIENT_ID,
-    process.env.KROM_GMAIL_CLIENT_SECRET,
-  )
-  oauth2.setCredentials({
-    refresh_token: process.env.KROM_GMAIL_REFRESH_TOKEN,
-  })
+async function getOAuth2Client() {
+  const oauth2 = oauthClient()
+  const { token } = await gmailRefreshToken()
+  oauth2.setCredentials({ refresh_token: token ?? undefined })
   return oauth2
 }
 
-function getGmail() {
-  return google.gmail({ version: 'v1', auth: getOAuth2Client() })
+async function getGmail() {
+  return google.gmail({ version: 'v1', auth: await getOAuth2Client() })
 }
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -224,7 +210,7 @@ function stripQuotedReply(text: string): string {
 // Excludes threads that match 'sent' label (our own outgoing).
 
 export async function getUnreadThreads(): Promise<GmailThread[]> {
-  const gmail = getGmail()
+  const gmail = await getGmail()
 
   // List all inbox threads (not archived) — processed filtering is done via DB
   const listRes = await gmail.users.threads.list({
@@ -256,7 +242,7 @@ export async function getUnreadThreads(): Promise<GmailThread[]> {
 }
 
 async function fetchThread(threadId: string): Promise<GmailThread | null> {
-  const gmail = getGmail()
+  const gmail = await getGmail()
   const res = await gmail.users.threads.get({
     userId: 'me',
     id: threadId,
@@ -319,7 +305,7 @@ function extractAttachments(messageId: string, payload: any, result: GmailAttach
 }
 
 export async function getAttachmentData(messageId: string, attachmentId: string): Promise<{ data: string; mimeType: string }> {
-  const gmail = getGmail()
+  const gmail = await getGmail()
   const res = await gmail.users.messages.attachments.get({
     userId:    'me',
     messageId: messageId,
@@ -332,7 +318,7 @@ export async function getAttachmentData(messageId: string, attachmentId: string)
 }
 
 export async function getThreadMessages(threadId: string): Promise<GmailMessage[]> {
-  const gmail = getGmail()
+  const gmail = await getGmail()
   const res = await gmail.users.threads.get({
     userId: 'me',
     id: threadId,
@@ -377,7 +363,7 @@ export async function sendReply(
   subject:     string,
   body:        string,
 ): Promise<void> {
-  const gmail = getGmail()
+  const gmail = await getGmail()
 
   // Build RFC 2822 message
   const replySubject = subject.startsWith('Re:') ? subject : `Re: ${subject}`
@@ -405,7 +391,7 @@ export async function sendReply(
 // ─── Mark thread as read ──────────────────────────────────────────────────────
 
 export async function markThreadRead(threadId: string): Promise<void> {
-  const gmail = getGmail()
+  const gmail = await getGmail()
   await gmail.users.threads.modify({
     userId: 'me',
     id:     threadId,
@@ -416,7 +402,7 @@ export async function markThreadRead(threadId: string): Promise<void> {
 // ─── Archive thread (remove from inbox) ──────────────────────────────────────
 
 export async function archiveThread(threadId: string): Promise<void> {
-  const gmail = getGmail()
+  const gmail = await getGmail()
   await gmail.users.threads.modify({
     userId: 'me',
     id:     threadId,

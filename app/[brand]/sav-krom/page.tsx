@@ -640,6 +640,10 @@ export default function SavKromPage() {
   const [processingId, setProcessingId] = useState<string | null>(null)
   const [listLoading, setListLoading]   = useState(true)
   const [listError, setListError]       = useState<string | null>(null)
+  // Connexion Gmail : expirée (invalid_grant) → bandeau + bouton de reconnexion (admins)
+  const [gmailExpired, setGmailExpired] = useState(false)
+  const [canReconnect, setCanReconnect] = useState(false)
+  const [gmailNotice, setGmailNotice]   = useState<{ ok: boolean; text: string } | null>(null)
   const [doneStatuses, setDoneStatuses] = useState<Record<string, 'sent' | 'archived'>>({})
   const [drafts, setDrafts]             = useState<Record<string, string>>({})
   const [tab, setTab]                   = useUrlState<'pending' | 'done'>('tab', 'pending')
@@ -661,13 +665,18 @@ export default function SavKromPage() {
     setListError(null)
     try {
       const res  = await fetch('/api/sav-krom/emails')
-      const data = await res.json() as { threads?: RawThread[]; error?: string; debug?: { processed_in_db: number } }
+      const data = await res.json() as { threads?: RawThread[]; error?: string; code?: string; debug?: { processed_in_db: number } }
+      if (data.code === 'gmail_reconnect_required') {
+        setGmailExpired(true)
+        return
+      }
       if (!res.ok || !Array.isArray(data.threads)) {
         const errMsg = data.error ?? `Erreur HTTP ${res.status}`
         console.error('[SAV-Krom] emails API error:', errMsg)
         setListError(errMsg)
         return
       }
+      setGmailExpired(false)
       setThreads(data.threads)
       // Auto-select first thread on first load
       if (data.threads.length > 0 && selectedId === null) {
@@ -683,6 +692,23 @@ export default function SavKromPage() {
   }, [])
 
   useEffect(() => { load() }, [load])
+
+  // Droit de reconnecter Gmail (admins) + retour du flux OAuth (?gmail=connected|error).
+  useEffect(() => {
+    fetch('/api/sav-krom/gmail/start?status=1')
+      .then(r => r.ok ? r.json() : null)
+      .then(d => { if (d) setCanReconnect(!!d.can_reconnect) })
+      .catch(() => {})
+    const q = new URLSearchParams(window.location.search)
+    const g = q.get('gmail')
+    if (g) {
+      setGmailNotice(g === 'connected'
+        ? { ok: true, text: 'Gmail reconnecté : la boîte hello@krom-water.com est de nouveau lue par Steero.' }
+        : { ok: false, text: `Reconnexion Gmail échouée : ${q.get('reason') ?? 'erreur inconnue'}` })
+      q.delete('gmail'); q.delete('reason')
+      window.history.replaceState(null, '', `${window.location.pathname}${q.toString() ? `?${q}` : ''}`)
+    }
+  }, [])
 
   // Rafraîchissement auto (comme le SAV Moom/Bowa) : re-fetch silencieux toutes
   // les 60 s + au retour sur l'onglet, pour que les nouveaux mails apparaissent
@@ -815,6 +841,15 @@ export default function SavKromPage() {
               </div>
             </div>
             <div className="flex items-center gap-1">
+              {canReconnect && (
+                <a
+                  href="/api/sav-krom/gmail/start"
+                  className="h-7 px-2 rounded-lg flex items-center gap-1 text-[#6b6b63] hover:bg-[#eeede9] transition-colors text-[10px] font-medium"
+                  title="Reconnecter la boîte Gmail hello@krom-water.com (admins)"
+                >
+                  <Mail size={12} strokeWidth={1.8} /> Reconnecter Gmail
+                </a>
+              )}
               <button
                 onClick={() => setShowRules(true)}
                 className="h-7 px-2 rounded-lg flex items-center gap-1 text-[#6b6b63] hover:bg-[#eeede9] transition-colors text-[10px] font-medium"
@@ -923,6 +958,35 @@ export default function SavKromPage() {
                   <div className="h-2.5 w-1/2 bg-[#e8e8e4] rounded-full animate-pulse" />
                 </div>
               ))}
+            </div>
+          )}
+
+          {!listLoading && gmailExpired && (
+            <div className="p-4">
+              <div className="rounded-xl bg-[#fff4e5] border border-[#f5d0a0] px-3 py-3">
+                <p className="text-[11px] font-semibold text-[#8a4b00] mb-1">Connexion Gmail expirée</p>
+                <p className="text-[11px] text-[#8a4b00] leading-relaxed mb-2">
+                  Google a révoqué l&apos;accès de Steero à hello@krom-water.com : les mails ne peuvent plus être lus ni envoyés.
+                </p>
+                {canReconnect ? (
+                  <a href="/api/sav-krom/gmail/start" className="inline-flex items-center gap-1 h-7 px-3 rounded-lg bg-[#1a1a2e] text-white text-[11px] font-semibold hover:opacity-90">
+                    <Mail size={11} strokeWidth={2} /> Reconnecter Gmail
+                  </a>
+                ) : (
+                  <p className="text-[11px] font-medium text-[#8a4b00]">Demande à un administrateur de reconnecter Gmail.</p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {!listLoading && gmailNotice && (
+            <div className="px-4 pt-4">
+              <div className={`rounded-xl px-3 py-2 text-[11px] border ${gmailNotice.ok ? 'bg-[#e8f5e9] border-[#b7dfba] text-[#1b5e20]' : 'bg-[#fce8ea] border-[#f5c2c7] text-[#c7293a]'}`}>
+                <div className="flex items-start gap-2">
+                  <p className="flex-1 break-words">{gmailNotice.text}</p>
+                  <button onClick={() => setGmailNotice(null)} aria-label="Fermer">✕</button>
+                </div>
+              </div>
             </div>
           )}
 

@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { sendValidatedReply, markThreadProcessed, logKromAction } from '@/lib/sav-krom/orchestrator'
 import { savGuard } from '@/lib/sav/auth'
+import { gmailErrorPayload } from '@/lib/sav-krom/gmailAuth'
 
 export const dynamic = 'force-dynamic'
 
@@ -44,9 +45,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(warning ? { ok: true, warning } : { ok: true })
   } catch (err) {
     console.error('[SAV-Krom] send error:', err)
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Unknown error' },
-      { status: 500 }
-    )
+    const { status, body } = gmailErrorPayload(err)
+    return NextResponse.json(body, { status })
   }
 }
