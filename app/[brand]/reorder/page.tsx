@@ -343,11 +343,10 @@ export default function ReapproPage() {
                               <td className="px-3 py-2.5 tabular-nums text-sm font-bold text-[#1a1a2e]">{p.suggested > 0 ? int(p.suggested) : <span className="text-xs font-normal text-[#c0c0b8]">—</span>}</td>
                               <td className="px-3 py-2.5">
                                 <div className="flex items-center justify-end gap-1.5">
-                                  {(p.status === 'order' || p.status === 'snoozed') && (
-                                    cartSet.has(r.id)
-                                      ? <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#1a7f4b] font-semibold"><Check size={12} />Ajouté</span>
-                                      : <button onClick={() => addToCart(r)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-[#e8e4e0] text-[#1a1a2e] hover:border-[#aeb0c9]"><Plus size={12} />Commander</button>
-                                  )}
+                                  {/* Commander : possible sur toutes les variantes, même quand le stock n'est pas bas. */}
+                                  {cartSet.has(r.id)
+                                    ? <span className="inline-flex items-center gap-1 px-2 py-1 text-[11px] text-[#1a7f4b] font-semibold"><Check size={12} />Ajouté</span>
+                                    : <button onClick={() => addToCart(r)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border border-[#e8e4e0] text-[#1a1a2e] hover:border-[#aeb0c9]"><Plus size={12} />Commander</button>}
                                   {p.status === 'order' && (
                                     <button onClick={() => act({ action: 'snooze', variantId: r.id }).then((ok) => ok && setToast('Plus de relance pendant 14 jours'))}
                                       className="px-2 py-1 rounded-lg text-[11px] text-[#6b6b63] hover:bg-[#f5f5f3]" title="Plus de relance pendant 14 jours">Pas maintenant</button>
