@@ -207,7 +207,7 @@ export async function getRequesterEmail(requesterId: number, brand: SavBrand = '
   return data.user.email
 }
 
-// Posts a public reply and sets the ticket status.
+// Posts a public reply and sets the ticket status (solved, sinon pending).
 // When solving, includes the required "Motif de contact" field (20652537824913)
 // to satisfy Zendesk's resolution validation.
 // uploads: optional list of Zendesk upload tokens to attach to the comment.
@@ -270,8 +270,10 @@ export async function postReply(
   const comment: Record<string, unknown> = { html_body: replyTextToHtml(body), public: true }
   if (uploads.length > 0) comment.uploads = uploads
 
+  // Non résolu → « pending » (en attente du client) : le ticket sort de la file
+  // des agents jusqu'à la réponse du client. Avant : « open », il y restait.
   const ticket: Record<string, unknown> = {
-    status:  solved ? 'solved' : 'open',
+    status:  solved ? 'solved' : 'pending',
     comment,
   }
   const rf = (await zdConfig(brand)).resolutionField
