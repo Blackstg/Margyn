@@ -21,7 +21,7 @@ export const BRAND_LABELS: Record<Brand, string> = {
 export type FeatureKey =
   | 'dashboard' | 'pilot' | 'campaigns' | 'creatives' | 'margins'
   | 'reorder' | 'supplier' | 'billing' | 'delivery' | 'delivery-costs' | 'stock' | 'invoices' | 'products' | 'ventes-privees'
-  | 'sav' | 'sav-defects' | 'sav-krom' | 'avis'
+  | 'sav' | 'sav-defects' | 'sav-krom' | 'avis' | 'retour-stock'
 
 export interface Feature {
   key:       FeatureKey
@@ -42,7 +42,8 @@ export const FEATURES: Feature[] = [
   { key: 'delivery',    label: 'Delivery',   section: 'Opérations', brandLock: 'bowa' },
   { key: 'delivery-costs', label: 'Coûts livraison', section: 'Opérations', brandLock: 'bowa' },
   { key: 'stock',       label: 'Stock',      section: 'Opérations', brandLock: 'moom' },
-  { key: 'invoices',    label: 'Coûts logisticien', section: 'Opérations', brandLock: 'moom' },
+  { key: 'invoices',    label: 'Coûts logisticien', section: 'Opérations', brandLock: ['moom', 'krom'] },
+  { key: 'retour-stock', label: 'Retour en stock', section: 'Opérations', brandLock: 'moom' },
   { key: 'products',    label: 'Produits',   section: 'Opérations', brandLock: 'moom' },
   { key: 'ventes-privees', label: 'Ventes privées', section: 'Opérations', brandLock: 'moom' },
   { key: 'sav',         label: 'SAV',        section: 'Support',    brandLock: ['moom', 'bowa'] },

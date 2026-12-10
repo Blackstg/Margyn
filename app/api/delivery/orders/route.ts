@@ -354,6 +354,32 @@ export async function GET() {
       }
     }
 
+    // Reliquat « camion » non livré d'après Steero (source de vérité indépendante de
+    // l'état Shopify). Si Shopify a marqué la ligne « traitée » alors qu'un tasseau/
+    // panneau n'a pas été livré, son current_quantity tombe à 0 et le reliquat
+    // disparaissait du planificateur (ex. #11184 : tasseau non livré, commande fulfilled).
+    // On mémorise ici la quantité COMMANDÉE des articles « camion » issus des passages
+    // partiels/échoués ; en soustrayant le livré (deliveredQtyMap), on réinjecte le
+    // reliquat réel même quand Shopify ne le voit plus.
+    const orderedTruckByOrder = new Map<string, Map<string, { qty_ordered: number; title: string; sku: string; variant_title: string }>>()
+    const addOrderedTruck = (orderName: string, sku: string, title: string, variant_title: string, qtyOrdered: number) => {
+      if (!title || !needsTruck(title) || qtyOrdered <= 0) return
+      const key  = sku?.trim() || title
+      const byKey = orderedTruckByOrder.get(orderName) ?? new Map<string, { qty_ordered: number; title: string; sku: string; variant_title: string }>()
+      const cur  = byKey.get(key)
+      // qty_ordered est la quantité de la LIGNE de commande, répétée à chaque passage
+      // partiel → on garde le max (pas la somme) ; le livré total est soustrait via
+      // deliveredQtyMap (qui, lui, cumule bien les qty_delivered de chaque passage).
+      byKey.set(key, { qty_ordered: Math.max(cur?.qty_ordered ?? 0, qtyOrdered), title, sku: sku?.trim() ?? '', variant_title: variant_title ?? '' })
+      orderedTruckByOrder.set(orderName, byKey)
+    }
+    for (const s of (partialStops ?? []) as { order_name: string; partial_delivered?: { sku?: string; title?: string; variant_title?: string; qty_ordered?: number }[] }[]) {
+      for (const it of (s.partial_delivered ?? [])) addOrderedTruck(s.order_name, it.sku ?? '', it.title ?? '', it.variant_title ?? '', it.qty_ordered ?? 0)
+    }
+    for (const s of (failedStops ?? []) as { order_name: string; panel_details?: { sku?: string; title?: string; variant_title?: string; qty?: number }[] }[]) {
+      for (const it of (s.panel_details ?? [])) addOrderedTruck(s.order_name, it.sku ?? '', it.title ?? '', it.variant_title ?? '', it.qty ?? 0)
+    }
+
     // First pass: build drafts
     type OrderDraft = {
       order_name:        string
@@ -432,8 +458,25 @@ export async function GET() {
         variant_title: li.variant_title?.trim() ?? '',
         title:         li.title,
         qty:           li.quantity,
-        _variant_id:   li.variant_id,
+        _variant_id:   li.variant_id as number | undefined,
       }))
+
+      // Réinjecte les articles « camion » non livrés (relevé Steero) que le reliquat
+      // Shopify ne voit plus (commande marquée fulfilled alors qu'un tasseau/panneau
+      // reste à livrer). Net = quantité commandée − quantité réellement livrée.
+      const orderedTruck = orderedTruckByOrder.get(order.name)
+      if (orderedTruck) {
+        for (const [key, info] of orderedTruck) {
+          const netUndelivered = info.qty_ordered - (deliveredByKey?.get(key) ?? 0)
+          if (netUndelivered <= 0) continue
+          const existing = panel_details.find((p) => (p.sku?.trim() || p.title) === key)
+          if (existing) {
+            if (existing.qty < netUndelivered) existing.qty = netUndelivered
+          } else {
+            panel_details.push({ sku: info.sku, variant_title: info.variant_title, title: info.title, qty: netUndelivered, _variant_id: undefined })
+          }
+        }
+      }
 
       // panel_count = only actual panneau items (excludes colles, accessories, etc.)
       // Extpanels are packaged 4/box → count ceil(qty/4) slots instead of qty

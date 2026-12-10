@@ -126,6 +126,38 @@ export async function resendFrom(tenant: string, key = 'from'): Promise<string |
   return cfgStr(integ, key)
 }
 
+// ─── Klaviyo (Retour en stock) ────────────────────────────────────────────────
+// Clé privée = SECRET (env KLAVIYO_<BRAND>_API_KEY ou tenant_integrations.secret,
+// jamais exposée au client). Les id (compte public, métrique BIS, flow, message)
+// sont de la CONFIG propre à la boutique — surchargeables par tenant_integrations.
+export type KlaviyoCreds = {
+  apiKey?: string
+  publicId?: string
+  bisMetricId?: string   // métrique « Subscribed to Back in Stock »
+  flowId?: string        // flow « RETOUR EN STOCK »
+  messageId?: string     // message e-mail du flow
+  startDate?: string     // e-mails/commandes synchronisés seulement à partir de là (création du flow)
+}
+
+// Config par marque (id non-secrets). Moom Paris = compte TMw7dB.
+const KLAVIYO_BRAND_CONFIG: Record<string, Omit<KlaviyoCreds, 'apiKey'>> = {
+  moom: { publicId: 'TMw7dB', bisMetricId: 'RhrUK7', flowId: 'S47s5X', messageId: 'TQxjAs', startDate: '2026-12-04' },
+}
+
+export async function klaviyoCreds(tenant: string): Promise<KlaviyoCreds> {
+  const integ = await getIntegration(tenant, 'klaviyo')
+  const U = tenant.toUpperCase()
+  const base = KLAVIYO_BRAND_CONFIG[tenant] ?? {}
+  return {
+    apiKey:      integ?.secret                  ?? process.env[`KLAVIYO_${U}_API_KEY`],
+    publicId:    cfgStr(integ, 'public_id')     ?? base.publicId,
+    bisMetricId: cfgStr(integ, 'bis_metric_id') ?? base.bisMetricId,
+    flowId:      cfgStr(integ, 'flow_id')       ?? base.flowId,
+    messageId:   cfgStr(integ, 'message_id')    ?? base.messageId,
+    startDate:   cfgStr(integ, 'start_date')    ?? base.startDate,
+  }
+}
+
 // Installation Shopify : retrouve le tenant d'une boutique pré-enregistrée
 // (tenant_integrations type 'shopify', config.shop) et y range le jeton chiffré.
 export async function tenantForShop(shop: string): Promise<string | null> {

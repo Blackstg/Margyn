@@ -27,6 +27,8 @@
     { "path": "/api/health/auth", "schedule": "*/2 * * * *" },
     { "path": "/api/health/token", "schedule": "0 7 * * *" },
     { "path": "/api/cron/tracking-audit", "schedule": "30 6 * * *" },
-    { "path": "/api/cron/reorder-weekly", "schedule": "0 7 * * 1" }
+    { "path": "/api/cron/reorder-weekly", "schedule": "0 7 * * 1" },
+    { "path": "/api/retour-stock/sync", "schedule": "0 6 * * *" },
+    { "path": "/api/retour-stock/sync", "schedule": "0 14 * * *" }
   ]
 }

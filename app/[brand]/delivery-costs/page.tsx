@@ -445,7 +445,7 @@ export default function DeliveryCostsPage() {
                       </table>
                     </div>
                     <p className="px-5 py-2 bg-[#faf9f8] text-[10px] text-[#9b9b93] leading-snug">
-                      Coût <b>estimé</b> (la feuille ne ventile pas par zone) : le fixe (<span className="text-[#4338ca]">■</span> salaire/leasing/dépôt) est réparti à plat par panneau ; le variable (<span className="text-[#9a3412]">■</span> carburant/péages) au prorata de la distance depuis Bourges. Les zones les plus chères/panneau et les plus lointaines sont les meilleures candidates à la <b>sous-traitance 3PL</b> (vs faire rouler ton camion).
+                      Coût <b>estimé</b> (la feuille ne ventile pas par zone) : le fixe (<span className="text-[#4338ca]">■</span> salaire/leasing/dépôt) est réparti à plat par panneau ; le variable (<span className="text-[#9a3412]">■</span> carburant/péages) au prorata de la distance depuis le dépôt de Bordeaux. Les zones les plus chères/panneau et les plus lointaines sont les meilleures candidates à la <b>sous-traitance 3PL</b> (vs faire rouler ton camion).
                     </p>
                   </div>
                 )

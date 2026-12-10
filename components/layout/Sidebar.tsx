@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import {
   Compass, Crown,
   LayoutDashboard, BarChart2, PackageOpen, Factory, Settings, LogOut,
-  Boxes, FileText, Tag, Truck, Headphones, ChevronLeft, ChevronRight, ChevronDown, Sparkles, Receipt, PackageX, Users, Percent, Ticket, Coins, Star,
+  Boxes, FileText, Tag, Truck, Headphones, ChevronLeft, ChevronRight, ChevronDown, Sparkles, Receipt, PackageX, Users, Percent, Ticket, Coins, Star, BellRing,
 } from 'lucide-react'
 import { createBrowserClient } from '@supabase/auth-helpers-nextjs'
 import { useState, useEffect } from 'react'
@@ -61,7 +61,8 @@ const NAV_SECTIONS: { label: string; items: NavItem[] }[] = [
       { key: 'delivery',  icon: Truck,        label: 'Delivery',    brandLock: 'bowa' },
       { key: 'delivery-costs', icon: Coins,   label: 'Coûts livraison', brandLock: 'bowa' },
       { key: 'stock',     icon: Boxes,        label: 'Stock',       brandLock: 'moom' },
-      { key: 'invoices',  icon: FileText,     label: 'Coûts logisticien', brandLock: 'moom' },
+      { key: 'invoices',  icon: FileText,     label: 'Coûts logisticien', brandLock: ['moom', 'krom'] },
+      { key: 'retour-stock', icon: BellRing,  label: 'Retour en stock', brandLock: 'moom' },
       { key: 'products',  icon: Tag,          label: 'Produits',    brandLock: 'moom' },
       { key: 'ventes-privees', icon: Ticket,  label: 'Ventes privées', brandLock: 'moom' },
     ],
@@ -86,8 +87,8 @@ const NAV_SECTIONS: { label: string; items: NavItem[] }[] = [
 // Pages the brand-selector can jump to when switching brands
 const BRAND_PAGES: Record<string, string[]> = {
   bowa: ['dashboard', 'pilot', 'campaigns', 'creatives', 'margins', 'settings', 'reorder', 'billing', 'delivery', 'delivery-costs', 'sav'],
-  moom: ['dashboard', 'campaigns', 'creatives', 'margins', 'settings', 'reorder', 'billing', 'invoices', 'stock', 'products', 'ventes-privees', 'sav', 'sav-defects'],
-  krom: ['dashboard', 'campaigns', 'creatives', 'margins', 'settings', 'reorder', 'supplier', 'billing', 'sav-krom'],
+  moom: ['dashboard', 'campaigns', 'creatives', 'margins', 'settings', 'reorder', 'billing', 'invoices', 'retour-stock', 'stock', 'products', 'ventes-privees', 'sav', 'sav-defects'],
+  krom: ['dashboard', 'campaigns', 'creatives', 'margins', 'settings', 'reorder', 'supplier', 'billing', 'invoices', 'sav-krom'],
   yone: ['dashboard', 'campaigns', 'creatives', 'margins', 'settings', 'reorder', 'billing'],
 }
 
@@ -199,10 +200,9 @@ export default function Sidebar({ isOpen, collapsed, onToggleCollapse }: Sidebar
 
       {/* ── Top: logo + app name ───────────────────────────────────────────── */}
       <div className={`flex items-center gap-3 px-4 pt-5 pb-4 ${collapsed ? 'justify-center px-0' : ''}`}>
-        <div className="w-8 h-8 rounded-xl bg-[#aeb0c9]/20 flex items-center justify-center shrink-0">
-          <span style={{ fontSize: 16, fontWeight: 800, letterSpacing: '-0.5px', fontFamily: 'var(--font-bricolage)' }} className="text-white">
-            S
-          </span>
+        <div className="w-8 h-8 rounded-xl overflow-hidden shrink-0 bg-white/5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/steero-logo.png" alt="Steero" className="w-full h-full object-contain" />
         </div>
         {!collapsed && (
           <span style={{ fontSize: 17, fontWeight: 700, letterSpacing: '-0.5px', fontFamily: 'var(--font-bricolage)' }} className="text-white">

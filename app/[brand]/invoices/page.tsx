@@ -1,10 +1,28 @@
 'use client'
 
 import { useState, useEffect, useRef } from 'react'
+import { useParams } from 'next/navigation'
 import { useUrlState } from '@/lib/useUrlState'
 import ShippingForecastCheck from '@/components/margins/ShippingForecastCheck'
 import { read, utils } from 'xlsx'
-import { Upload, TrendingUp, Sparkles, AlertTriangle, CheckCircle, Clock, Loader2, Scale, Gavel } from 'lucide-react'
+import { Upload, TrendingUp, AlertTriangle, CheckCircle, Loader2, Scale, Gavel } from 'lucide-react'
+import { toInvoiceLine, aggregate } from '@/lib/invoices/model'
+
+type AnoOrder = { order_key: string; months: string[]; net: number; amount: number; is_split: boolean }
+type AnoGroup = { rule: string; label: string; level: 'red' | 'orange'; count: number; total: number; orders: AnoOrder[] }
+type AnoResponse = { claim: number; claimOrders: number; potential: number; potentialOrders: number; splits: { count: number; surcout: number; avg: number }; groups: AnoGroup[] }
+type DrillLine = { invoice_month: string; raw_order_name: string; line_type: string; line_date: string | null; total: number; shipping: number; service: number; duties: number; is_fw: boolean; origin: string | null }
+type AuditOrder = { order: string; zone: string; is_split: boolean; items: number; kg: number; ship: number; serv: number; expShip: number; expServ: number; over: number }
+type AuditRow = { month: string; usd_eur: number; orders: number; with_weight: number; weight_coverage: number; surcharge_strong: number; surcharge_ch: number; split_surcharge: number; split_count: number; details: { model: { intercept: number; slope: number; r2: number }; orders: AuditOrder[] }; computed_at: string }
+type AuditSummary = { month: string; surcharge_strong: number; surcharge_ch: number; split_surcharge: number; split_count: number; weight_coverage: number }
+
+// Phrase d'explication par règle (affichée sous chaque groupe d'anomalies).
+const RULE_HELP: Record<string, string> = {
+  R1: 'Commande facturée plusieurs fois sans avoir correspondant : le logisticien doit rembourser les charges en trop.',
+  R2: 'Un avoir reçu ne correspond à aucune charge : écart à récupérer auprès du logisticien.',
+  J1: 'Refacturée plus cher que la charge annulée : à faire justifier avant de réclamer.',
+  J2: 'Expédiée en plusieurs colis (surcoût de transport) : à vérifier que le fractionnement était justifié.',
+}
 
 interface InvoiceRow {
   order_name: string
@@ -36,15 +54,6 @@ interface ShippingDetail {
   customer_paid: number
 }
 
-// Pays membres UE + DOM-TOM : livraisons chères sont suspectes
-// CH, NO, GB, IS, LI… sont hors UE → tarif international normal, non contestable
-const EU_MEMBER_STATES = new Set([
-  'FR','BE','DE','NL','ES','IT','PT','AT','LU','IE','DK',
-  'SE','FI','PL','CZ','HU','RO','BG','HR','SK','SI','EE','LV',
-  'LT','GR','CY','MT',
-  'RE','GP','MQ','GF',  // DOM-TOM
-])
-
 interface ShippingContext {
   order_item_count:     number
   similar_orders_count: number
@@ -61,10 +70,6 @@ interface MonthlySummary {
   anomaly_count?:       number
 }
 
-function countryFlag(code: string): string {
-  if (!code || code.length !== 2) return '🌍'
-  return [...code.toUpperCase()].map(c => String.fromCodePoint(c.charCodeAt(0) + 127397)).join('')
-}
 
 function excelDate(v: unknown): string {
   if (typeof v === 'number') return new Date((v - 25569) * 86400 * 1000).toISOString().slice(0, 10)
@@ -218,7 +223,13 @@ function computeShippingContext(
   return result
 }
 
+// Boutique Shopify (handle admin) par marque, pour les liens vers les commandes.
+const STORE_HANDLE: Record<string, string> = { moom: 'moom-paris', krom: 'jrgtbb-ru' }
+
 export default function FacturesLogisticienPage() {
+  const params = useParams()
+  const brand = typeof params?.brand === 'string' ? params.brand : 'moom'
+  const storeHandle = STORE_HANDLE[brand] ?? ''
   const fileRef = useRef<HTMLInputElement>(null)
 
   const [month, setMonth]                   = useState('')
@@ -232,13 +243,39 @@ export default function FacturesLogisticienPage() {
   const [shippingDetails, setShippingDetails]   = useState<Record<string, ShippingDetail>>({})
   const [shippingContext, setShippingContext]    = useState<Record<string, ShippingContext>>({})
   const [history, setHistory]               = useState<MonthlySummary[]>([])
-  const [aiText, setAiText]                 = useState('')
-  const [aiLoading, setAiLoading]           = useState(false)
   const [saving, setSaving]                 = useState(false)
   const [saved, setSaved]                   = useState(false)
   const [parseError, setParseError]         = useState('')
   const [usdEurRate, setUsdEurRate]         = useState(0.92)
+  const [monthFx, setMonthFx]               = useState<number | null>(null)  // taux USD→EUR FIGÉ du mois affiché
   const [view, setView]                     = useUrlState<'facture' | 'contestation' | 'prevision'>('view', 'facture')
+  const [anoData, setAnoData]               = useState<AnoResponse | null>(null)
+  const [anoSearch, setAnoSearch]           = useState('')
+  const [anoFilter, setAnoFilter]           = useState<'all' | 'red' | 'orange'>('all')
+  const [anoScope, setAnoScope]             = useState<'month' | 'all'>('month')  // liste : ce mois vs toutes périodes
+  const [drillKey, setDrillKey]             = useState<string | null>(null)
+  const [drillData, setDrillData]           = useState<{ net: number; fx: number; lines: DrillLine[] } | null>(null)
+  const [dragOver, setDragOver]             = useState(false)
+  // Audit « coût attendu » figé (Lot 3) : mois affiché + liste tous mois.
+  const [auditMonthData, setAuditMonthData] = useState<AuditRow | null>(null)
+  const [auditAll, setAuditAll]             = useState<AuditSummary[]>([])
+  const [auditRefreshing, setAuditRefreshing] = useState(false)
+
+  // Anomalies réelles (Lot 2) — par commande, tous mois confondus (remplace les faux positifs).
+  useEffect(() => {
+    fetch(`/api/factures-logisticien/anomalies?brand=${brand}`)
+      .then(r => r.json()).then(d => setAnoData(d)).catch(() => {})
+    fetch(`/api/factures-logisticien/audit?brand=${brand}`)
+      .then(r => r.json()).then(d => setAuditAll(d.audits ?? [])).catch(() => {})
+  }, [brand])
+
+  // Drill-down : historique complet d'une commande au clic.
+  useEffect(() => {
+    if (!drillKey) { setDrillData(null); return }
+    setDrillData(null)
+    fetch(`/api/factures-logisticien/order?brand=${brand}&key=${encodeURIComponent(drillKey)}`)
+      .then(r => r.json()).then(d => setDrillData(d)).catch(() => {})
+  }, [drillKey, brand])
 
   // Taux USD→EUR live (frankfurter.app, gratuit sans clé)
   useEffect(() => {
@@ -248,19 +285,36 @@ export default function FacturesLogisticienPage() {
       .catch(() => {})
   }, [])
 
+  const autoLoaded = useRef(false)
   useEffect(() => {
-    fetch('/api/factures-logisticien/history')
+    fetch(`/api/factures-logisticien/history?brand=${brand}`)
       .then(r => r.json())
-      .then(d => setHistory(d.summaries ?? []))
+      .then(d => {
+        const sums = d.summaries ?? []
+        setHistory(sums)
+        // Ouvre d'office le dernier mois uploadé (plus de clic manuel).
+        if (!autoLoaded.current && sums.length > 0) {
+          autoLoaded.current = true
+          const latest = [...sums].sort((a: { month: string }, b: { month: string }) => b.month.localeCompare(a.month))[0]
+          if (latest?.month) loadHistoricalMonth(latest.month)
+        }
+      })
       .catch(() => {})
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   async function loadHistoricalMonth(m: string) {
     setLoadingHistory(true)
     setMonth(m)
-    setAiText('')
+    // Taux USD→EUR FIGÉ du mois (depuis /summary) → l'euro ne bouge plus d'un jour à l'autre.
+    fetch(`/api/factures-logisticien/summary?month=${m}&brand=${brand}`)
+      .then(r => r.json()).then(s => { if (s?.fx) setMonthFx(Number(s.fx)) }).catch(() => {})
+    // Audit « coût attendu » figé du mois (lecture instantanée du stocké).
+    setAuditMonthData(null)
+    fetch(`/api/factures-logisticien/audit?month=${m}&brand=${brand}`)
+      .then(r => r.json()).then(d => setAuditMonthData(d.audit ?? null)).catch(() => {})
     try {
-      const d = await fetch(`/api/factures-logisticien/history?month=${m}`).then(r => r.json())
+      const d = await fetch(`/api/factures-logisticien/history?month=${m}&brand=${brand}`).then(r => r.json())
       const s = d.summary
       if (s) {
         setRows(s.invoice_rows ?? [])
@@ -275,6 +329,17 @@ export default function FacturesLogisticienPage() {
     setLoadingHistory(false)
   }
 
+  // Recalcule l'audit « coût attendu » du mois affiché (join Shopify) et le refige.
+  async function refreshAudit() {
+    if (!month) return
+    setAuditRefreshing(true)
+    try {
+      const d = await fetch(`/api/factures-logisticien/audit?month=${month}&brand=${brand}`, { method: 'POST', signal: AbortSignal.timeout(180000) }).then(r => r.json())
+      if (d.audit) setAuditMonthData(d.audit)
+      fetch(`/api/factures-logisticien/audit?brand=${brand}`).then(r => r.json()).then(x => setAuditAll(x.audits ?? [])).catch(() => {})
+    } catch { /* ignore */ } finally { setAuditRefreshing(false) }
+  }
+
   function handleFileInput(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
@@ -283,10 +348,19 @@ export default function FacturesLogisticienPage() {
     processFile(file)
   }
 
+  function handleDrop(e: React.DragEvent) {
+    e.preventDefault()
+    setDragOver(false)
+    if (!month) return
+    const file = e.dataTransfer.files?.[0]
+    if (!file || !/\.(xlsx|xls)$/i.test(file.name)) { setParseError('Dépose un fichier .xlsx'); return }
+    setFileName(file.name)
+    processFile(file)
+  }
+
   async function processFile(file: File) {
     setLoading(true)
     setSaved(false)
-    setAiText('')
     setRows([])
 
     let parsed: InvoiceRow[] = []
@@ -415,7 +489,7 @@ export default function FacturesLogisticienPage() {
     const normalRows = rows.filter(r => !r.isFW)
     const fwRows     = rows.filter(r => r.isFW)
     const doubles    = anomalies.filter(a => a.type === 'double_billing').length
-    await fetch('/api/factures-logisticien/history', {
+    await fetch(`/api/factures-logisticien/history?brand=${brand}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -433,63 +507,61 @@ export default function FacturesLogisticienPage() {
         shipping_context_data: shippingContext,
       }),
     })
-    const updated = await fetch('/api/factures-logisticien/history').then(r => r.json())
+    const updated = await fetch(`/api/factures-logisticien/history?brand=${brand}`).then(r => r.json())
     setHistory(updated.summaries ?? [])
     setSaving(false)
     setSaved(true)
   }
 
-  async function handleAI() {
-    if (!rows.length) return
-    setAiLoading(true)
-    setAiText('')
-
-    const normal = rows.filter(r => !r.isFW)
-    const fw     = rows.filter(r => r.isFW)
-    const total  = rows.reduce((s, r) => s + r.total_price, 0)
-    const atRisk = anomalies.reduce((s, a) => s + a.amount, 0)
-
-    const context = `
-Analyse facture logisticien Mōom — ${month}
-Total facturé : $${total.toFixed(2)} (${rows.length} lignes)
-Lignes normales : ${normal.length}, total $${normal.reduce((s,r)=>s+r.total_price,0).toFixed(2)}
-Lignes FW (renvois) : ${fw.length}, total $${fw.reduce((s,r)=>s+r.total_price,0).toFixed(2)}
-Anomalies détectées : ${anomalies.length}
-${anomalies.map(a => `- [${a.type}] ${a.order_name}: ${a.detail} ($${a.amount.toFixed(2)})`).join('\n')}
-Montant total à risque : $${atRisk.toFixed(2)}
-Historique FW : ${history.map(h => `${h.month}: ${h.fw_count} FW ($${h.fw_total?.toFixed(0)})`).join(' | ')}
-    `.trim()
-
-    try {
-      const res  = await fetch('/api/ai', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ context, type: 'invoice', brand: 'moom' }),
-      })
-      const data = await res.json()
-      const recs = data.recommendations ?? []
-      setAiText(recs.map((r: { icon: string; text: string }) => `${r.icon} ${r.text}`).join('\n\n'))
-    } catch {
-      setAiText('Analyse indisponible.')
-    }
-    setAiLoading(false)
-  }
-
-  const normal    = rows.filter(r => !r.isFW)
-  const total     = rows.reduce((s, r) => s + r.total_price, 0)
-  const atRisk    = anomalies.reduce((s, a) => s + a.amount, 0)
-
-  // KPI de coût (aide à voir CE qui coûte et POURQUOI)
-  const shippingTotal = normal.reduce((s, r) => s + r.shipping_price, 0)
-  const serviceTotal  = normal.reduce((s, r) => s + r.service_price, 0)
-  const avgPerOrder   = normal.length ? total / normal.length : 0
-  const shipAvg       = normal.length ? shippingTotal / normal.length : 0
-  const servAvg       = normal.length ? serviceTotal / normal.length : 0
-  const serviceAnoms  = anomalies.filter(a => a.type === 'high_service').length
-  const shippingAnoms = anomalies.filter(a => a.type === 'high_shipping').length
+  // Totaux SIGNÉS (avoirs déduits), par commande distincte — même modèle testé que la base.
+  const signed = aggregate(rows.map(r => toInvoiceLine(r as Parameters<typeof toInvoiceLine>[0])))
+  const total         = signed.netTotal
+  const shippingTotal = signed.netShipping
+  const serviceTotal  = signed.netService
+  const dutiesTotal   = signed.netDuties
+  const avgPerOrder   = signed.costPerOrder
+  // € en principal, $ dessous. Taux FIGÉ du mois affiché (monthFx) → l'euro ne dérive
+  // pas d'un jour à l'autre ; fallback sur le taux live tant que le mois n'est pas chargé.
+  const fxRate = monthFx ?? usdEurRate
+  const eur0 = (usd: number) => `${Math.round(usd * fxRate).toLocaleString('fr-FR')} €`
+  const eur2 = (usd: number) => `${(usd * fxRate).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €`
 
   const chartData = [...history].sort((a, b) => a.month.localeCompare(b.month)).slice(-6)
   const maxTotal  = Math.max(...chartData.map(d => d.normal_total || 0), 1)
+
+  const monthLabel = month ? new Date(month + '-02').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }) : ''
+  // Mois ayant au moins une commande ROUGE (à réclamer) → point rouge des pills + verdict.
+  const claimMonthSet = new Set<string>()
+  if (anoData) for (const g of anoData.groups) if (g.level === 'red') for (const o of g.orders) o.months.forEach(mm => claimMonthSet.add(mm))
+  // Montant rouge attribuable au mois affiché + mois concernés par le total rouge.
+  let monthClaim = 0, monthClaimOrders = 0
+  const claimMonthsList: string[] = []
+  if (anoData) {
+    for (const g of anoData.groups) if (g.level === 'red') for (const o of g.orders) {
+      if (month && o.months.includes(month)) { monthClaim += o.amount; monthClaimOrders++ }
+      o.months.forEach(mm => { if (!claimMonthsList.includes(mm)) claimMonthsList.push(mm) })
+    }
+  }
+  const fmtMonth = (m: string) => new Date(m + '-02').toLocaleDateString('fr-FR', { month: 'long' })
+  const otherClaimMonths = claimMonthsList.filter(m => m !== month).sort()
+
+  // ── Chiffres scope-aware (ce mois vs toutes périodes) ─────────────────────────
+  // À réclamer (CERTAIN) = double facturation R1/R2. À justifier = surfacturation vs
+  // coût attendu + refacturation (J1) + fractionnement (surcoût vs attendu). Lot 3.
+  const j1Orders = anoData?.groups.find(g => g.rule === 'J1')?.orders ?? []
+  const monthJ1 = month ? j1Orders.filter(o => o.months.includes(month)).reduce((s, o) => s + o.amount, 0) : 0
+  const allJ1 = j1Orders.reduce((s, o) => s + o.amount, 0)
+  const auditStrongAll = auditAll.reduce((s, a) => s + (a.surcharge_strong || 0), 0)
+  const auditSplitAll = auditAll.reduce((s, a) => s + (a.split_surcharge || 0), 0)
+
+  const isMonthScope = anoScope === 'month'
+  const reclamerUsd = isMonthScope ? monthClaim : (anoData?.claim ?? 0)
+  const reclamerOrders = isMonthScope ? monthClaimOrders : (anoData?.claimOrders ?? 0)
+  const surfacturation = isMonthScope ? (auditMonthData?.surcharge_strong ?? 0) : auditStrongAll
+  const fractionnement = isMonthScope ? (auditMonthData?.split_surcharge ?? 0) : auditSplitAll
+  const refacturation = isMonthScope ? monthJ1 : allJ1
+  const justifierUsd = surfacturation + fractionnement + refacturation
+  const scopeLabel = isMonthScope ? (monthLabel || 'ce mois') : 'toutes périodes'
 
   const sortedHistory = [...history].sort((a, b) => b.month.localeCompare(a.month))
 
@@ -520,101 +592,46 @@ Historique FW : ${history.map(h => `${h.month}: ${h.fw_count} FW ($${h.fw_total?
         </div>
 
         {view === 'prevision' ? (
-          <ShippingForecastCheck brand="moom" />
+          <ShippingForecastCheck brand={brand} />
         ) : view === 'contestation' ? (
           <ContestationView
-            rate={usdEurRate}
+            brand={brand}
+            rate={fxRate}
             months={sortedHistory.map(h => h.month)}
             onPickMonth={setMonth}
           />
         ) : (
         <>
 
-        {/* History chips */}
-        {sortedHistory.length > 0 && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 mr-1">
-              <Clock size={11} className="text-[#9b9b93]" />
-              <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#9b9b93]">Historique</p>
-            </div>
-            {sortedHistory.map(h => (
-              <button
-                key={h.month}
-                onClick={() => loadHistoricalMonth(h.month)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium transition-colors flex items-center gap-1.5 ${
-                  month === h.month && rows.length > 0
-                    ? 'bg-[#1a1a2e] text-white'
-                    : 'bg-white border border-[#e8e4e0] text-[#6b6b63] hover:border-[#aeb0c9] shadow-[0_1px_4px_rgba(0,0,0,0.04)]'
-                }`}
-              >
-                {new Date(h.month + '-02').toLocaleDateString('fr-FR', { month: 'short', year: '2-digit' })}
-                {(h.anomaly_count ?? 0) > 0 && (
-                  <span className={`font-semibold ${month === h.month && rows.length > 0 ? 'text-[#f8a0a8]' : 'text-[#c7293a]'}`}>
-                    {h.anomaly_count}
-                  </span>
-                )}
-              </button>
-            ))}
+        {/* Barre d'outils : navigation par mois (récent → ancien) + import */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] px-4 py-3">
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#9b9b93] mr-1 shrink-0">Période</span>
+            {sortedHistory.length === 0 ? (
+              <span className="text-sm text-[#9b9b93]">Aucune facture importée</span>
+            ) : sortedHistory.map(h => {
+              const active = month === h.month && rows.length > 0
+              return (
+                <button key={h.month} onClick={() => loadHistoricalMonth(h.month)}
+                  className={`shrink-0 px-3.5 py-1.5 rounded-xl text-sm font-medium transition-all flex items-center gap-1.5 ${active ? 'bg-[#1a1a2e] text-white shadow-sm' : 'text-[#6b6b63] hover:bg-[#f5f5f3]'}`}>
+                  {new Date(h.month + '-02').toLocaleDateString('fr-FR', { month: 'short', year: '2-digit' })}
+                  {claimMonthSet.has(h.month) && <span title="Montant à réclamer sur ce mois" className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-[#f8a0a8]' : 'bg-[#c7293a]'}`} />}
+                </button>
+              )
+            })}
           </div>
-        )}
-
-        {/* Step 1 + Step 2 — side by side */}
-        <div className="grid grid-cols-2 gap-4">
-          {/* Step 1 — Month */}
-          <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] p-5">
-            <label className="block text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63] mb-3">
-              Step 1 — Select month *
-            </label>
-            <input
-              type="month"
-              value={month}
-              onChange={e => {
-                setMonth(e.target.value)
-                setRows([])
-                setAnomalies([])
-                setSplitShipments([])
-                setShippingDetails({})
-                setShippingContext({})
-                setFileName('')
-                setAiText('')
-              }}
-              className="rounded-xl border border-[#e8e4e0] px-4 py-2.5 text-sm text-[#1a1a2e] focus:outline-none focus:ring-2 focus:ring-[#aeb0c9]/40"
-            />
-            {month && (
-              <p className="mt-2 text-[11px] text-[#1a7f4b] font-medium">
-                {new Date(month + '-02').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}
-              </p>
-            )}
-          </div>
-
-          {/* Step 2 — Upload */}
-          <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] p-5 flex flex-col items-center justify-center gap-4">
-            <label className="block text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63] w-full">
-              Step 2 — Charger la facture *
-            </label>
-            <Upload size={24} className="text-[#aeb0c9]" />
-            {fileName ? (
-              <p className="text-sm font-medium text-[#1a7f4b] text-center break-all">{fileName}</p>
-            ) : (
-              <p className="text-[11px] text-[#9b9b93]">.xlsx ou .xls</p>
-            )}
-            <label
-              className={`w-full flex items-center justify-center gap-2 py-2.5 rounded-xl text-sm font-semibold transition-colors ${
-                month
-                  ? 'bg-[#1a1a2e] text-white cursor-pointer hover:bg-[#2d2d4a]'
-                  : 'bg-[#f0f0ee] text-[#9b9b93] cursor-not-allowed'
-              }`}
-            >
-              <Upload size={14} />
-              {fileName ? 'Changer le fichier' : 'Charger'}
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".xlsx,.xls"
-                className="hidden"
-                onChange={handleFileInput}
-                disabled={!month}
-              />
+          <div
+            onDragOver={e => { if (month) { e.preventDefault(); setDragOver(true) } }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={handleDrop}
+            className={`flex items-center gap-2 shrink-0 border-t sm:border-t-0 sm:border-l border-[#f0f0ee] pt-3 sm:pt-0 sm:pl-3 rounded-xl transition-colors ${dragOver ? 'ring-2 ring-[#1a1a2e]/30 bg-[#f5f5f3]' : ''}`}>
+            <input type="month" value={month} title="Mois de la facture à importer"
+              onChange={e => { setMonth(e.target.value); setRows([]); setAnomalies([]); setSplitShipments([]); setShippingDetails({}); setShippingContext({}); setFileName('') }}
+              className="rounded-xl border border-[#e8e4e0] px-3 py-1.5 text-sm text-[#1a1a2e] focus:outline-none focus:ring-2 focus:ring-[#aeb0c9]/40" />
+            <label className={`flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-semibold transition-colors ${month ? 'bg-[#1a1a2e] text-white cursor-pointer hover:bg-[#2d2d4a]' : 'bg-[#f0f0ee] text-[#9b9b93] cursor-not-allowed'}`}
+              title={month ? 'Importer ou glisser un .xlsx pour ce mois' : 'Choisis le mois d’abord'}>
+              <Upload size={14} /> {dragOver ? 'Déposer ici' : 'Importer'}
+              <input ref={fileRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={handleFileInput} disabled={!month} />
             </label>
           </div>
         </div>
@@ -633,7 +650,7 @@ Historique FW : ${history.map(h => `${h.month}: ${h.fw_count} FW ($${h.fw_total?
           <div className={`rounded-[16px] px-5 py-4 flex items-center justify-between gap-4 shadow-[0_2px_12px_rgba(0,0,0,0.08)] ${saved ? 'bg-[#f0fdf4] border border-[#bbf7d0]' : 'bg-[#1a1a2e]'}`}>
             <div>
               {saved ? (
-                <p className="text-sm font-semibold text-[#15803d]">✓ Facture enregistrée dans le système</p>
+                <p className="text-sm font-semibold text-[#15803d]">✓ {fileName || 'Facture'} — enregistrée dans le système</p>
               ) : (
                 <>
                   <p className="text-sm font-semibold text-white">{rows.length} lignes chargées · {anomalies.length} anomalie{anomalies.length !== 1 ? 's' : ''}</p>
@@ -659,221 +676,190 @@ Historique FW : ${history.map(h => `${h.month}: ${h.fw_count} FW ($${h.fw_total?
 
         {rows.length > 0 && (
           <>
-            {/* KPI — voir facilement CE qui coûte et POURQUOI */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {/* Total facturé + moyenne / commande */}
+            {/* KPI — € en principal, $ dessous. Décomposition signée + À réclamer / Potentiel (Lot 2) */}
+            <div className="grid grid-cols-2 lg:grid-cols-6 gap-3">
+              {/* Total net */}
               <div className="bg-white rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">Total facturé</p>
-                <p className="text-2xl font-bold text-[#1a1a2e]">${total.toFixed(0)}</p>
-                <p className="text-xs text-[#9b9b93] mt-0.5">{normal.length} commandes · ${avgPerOrder.toFixed(2)}/cmd</p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">Total net</p>
+                <p className="text-2xl font-bold text-[#1a1a2e]">{eur0(total)}</p>
+                <p className="text-[10px] text-[#c0bfba]">${total.toFixed(0)}</p>
+                <p className="text-xs text-[#9b9b93] mt-0.5">{signed.orders} cmd · {eur2(avgPerOrder)}/cmd</p>
               </div>
-              {/* Livraison */}
+              {/* Transport */}
               <div className="bg-white rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">Livraison</p>
-                <p className="text-2xl font-bold text-[#1a1a2e]">${shippingTotal.toFixed(0)}</p>
-                <p className={`text-xs mt-0.5 ${shippingAnoms > 0 ? 'text-[#c7293a] font-semibold' : 'text-[#9b9b93]'}`}>
-                  ${shipAvg.toFixed(2)}/cmd{shippingAnoms > 0 ? ` · ${shippingAnoms} anormale${shippingAnoms > 1 ? 's' : ''}` : ''}
-                </p>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">Transport</p>
+                <p className="text-2xl font-bold text-[#1a1a2e]">{eur0(shippingTotal)}</p>
+                <p className="text-[10px] text-[#c0bfba]">${shippingTotal.toFixed(0)}</p>
+                <p className="text-xs text-[#9b9b93] mt-0.5">{total > 0 ? `${Math.round(shippingTotal / total * 100)}% du total` : '—'}</p>
               </div>
-              {/* Frais de prépa (service fee) — là où le bug logisticien gonfle */}
-              <div className={`rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4 ${serviceAnoms > 0 ? 'bg-[#fff8ed]' : 'bg-white'}`}>
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">Frais de prépa</p>
-                <p className="text-2xl font-bold text-[#1a1a2e]">${serviceTotal.toFixed(0)}</p>
-                <p className={`text-xs mt-0.5 ${serviceAnoms > 0 ? 'text-[#b45309] font-semibold' : 'text-[#9b9b93]'}`}>
-                  ${servAvg.toFixed(2)}/cmd{serviceAnoms > 0 ? ` · ${serviceAnoms} anormal${serviceAnoms > 1 ? 'es' : ''}` : ''}
-                </p>
+              {/* Prépa */}
+              <div className="bg-white rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">Prépa</p>
+                <p className="text-2xl font-bold text-[#1a1a2e]">{eur0(serviceTotal)}</p>
+                <p className="text-[10px] text-[#c0bfba]">${serviceTotal.toFixed(0)}</p>
+                <p className="text-xs text-[#9b9b93] mt-0.5">{total > 0 ? `${Math.round(serviceTotal / total * 100)}% du total` : '—'}</p>
               </div>
-              {/* À contester */}
-              <div className={`rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4 ${anomalies.length > 0 ? 'bg-[#fef2f2]' : 'bg-white'}`}>
+              {/* Taxes */}
+              <div className={`rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4 ${dutiesTotal > 0 ? 'bg-[#fff8ed]' : 'bg-white'}`}>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">Taxes / douane</p>
+                <p className="text-2xl font-bold text-[#1a1a2e]">{eur0(dutiesTotal)}</p>
+                <p className="text-[10px] text-[#c0bfba]">${dutiesTotal.toFixed(0)}</p>
+                <p className="text-xs text-[#9b9b93] mt-0.5">{total > 0 ? `${Math.round(dutiesTotal / total * 100)}% du total` : '—'}</p>
+              </div>
+              {/* À réclamer (rouge, CERTAIN) — double facturation R1/R2 */}
+              <div className={`rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4 ${reclamerUsd > 0 ? 'bg-[#fef2f2]' : 'bg-white'}`}>
                 <div className="flex items-center gap-1.5 mb-2">
-                  {anomalies.length > 0
-                    ? <AlertTriangle size={12} className="text-[#c7293a]" />
-                    : <CheckCircle size={12} className="text-[#1a7f4b]" />}
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63]">À contester</p>
+                  {reclamerUsd > 0 ? <AlertTriangle size={12} className="text-[#c7293a]" /> : <CheckCircle size={12} className="text-[#1a7f4b]" />}
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63]">À réclamer</p>
                 </div>
-                <p className={`text-2xl font-bold ${anomalies.length > 0 ? 'text-[#c7293a]' : 'text-[#1a7f4b]'}`}>
-                  {anomalies.length > 0 ? `$${atRisk.toFixed(0)}` : '0'}
-                </p>
+                <p className={`text-2xl font-bold ${reclamerUsd > 0 ? 'text-[#c7293a]' : 'text-[#1a7f4b]'}`}>{anoData ? eur0(reclamerUsd) : '…'}</p>
+                <p className="text-[10px] text-[#c0bfba]">{anoData ? `$${reclamerUsd.toFixed(0)}` : ''}</p>
+                <p className="text-xs text-[#9b9b93] mt-0.5">{anoData ? `${reclamerOrders} cmd · ${scopeLabel} · double facturation` : ''}</p>
+              </div>
+              {/* À justifier (orange) — surfacturation vs attendu + refacturation + fractionnement */}
+              <div className={`rounded-[14px] shadow-[0_2px_10px_rgba(0,0,0,0.05)] p-4 ${justifierUsd > 0 ? 'bg-[#fff8ed]' : 'bg-white'}`}>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6b6b63] mb-2">À justifier</p>
+                <p className="text-2xl font-bold text-[#b45309]">{eur0(justifierUsd)}</p>
+                <p className="text-[10px] text-[#c0bfba]">${justifierUsd.toFixed(0)} · {scopeLabel}</p>
                 <p className="text-xs text-[#9b9b93] mt-0.5">
-                  {anomalies.length > 0 ? `${anomalies.length} anomalie${anomalies.length > 1 ? 's' : ''} à récupérer` : 'Aucune anomalie'}
+                  surfact. {eur0(surfacturation)} · refact. {eur0(refacturation)} · fract. {eur0(fractionnement)}
                 </p>
               </div>
             </div>
 
-            {/* Two-column layout */}
-            <div className="grid grid-cols-2 gap-4 items-start">
-
-              {/* Left — Anomalies + Split shipments */}
-              <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] overflow-hidden">
-                <div className="px-5 py-4 border-b border-[#f0f0ee] flex items-center gap-2">
-                  <AlertTriangle size={13} className={anomalies.length > 0 ? 'text-[#c7293a]' : 'text-[#1a7f4b]'} />
-                  <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63]">Anomalies détectées</p>
+            <div className="flex flex-col lg:flex-row gap-4 items-start">
+            {/* Anomalies : verdict du mois + bascule ce mois / toutes périodes + filtres + recherche */}
+            <div className="flex-1 min-w-0 bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] overflow-hidden">
+              <div className="px-5 py-4 border-b border-[#f0f0ee] flex items-center gap-3 flex-wrap">
+                <AlertTriangle size={13} className={anoData && (anoData.claim + anoData.potential) > 0 ? 'text-[#c7293a]' : 'text-[#1a7f4b]'} />
+                <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63]">Anomalies</p>
+                <div className="flex items-center gap-1 ml-auto bg-[#f5f5f3] rounded-xl p-0.5">
+                  <button onClick={() => setAnoScope('month')} className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${anoScope === 'month' ? 'bg-white shadow-sm text-[#1a1a2e]' : 'text-[#6b6b63]'}`}>Ce mois</button>
+                  <button onClick={() => setAnoScope('all')} className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${anoScope === 'all' ? 'bg-white shadow-sm text-[#1a1a2e]' : 'text-[#6b6b63]'}`}>Toutes périodes</button>
                 </div>
-                {anomalies.length === 0 ? (
-                  <div className="px-5 py-8 flex flex-col items-center gap-2 text-center">
-                    <CheckCircle size={24} className="text-[#1a7f4b]" />
-                    <p className="text-sm font-medium text-[#1a7f4b]">Aucune anomalie</p>
-                    <p className="text-xs text-[#9b9b93]">La facture semble correcte.</p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-[#f8f8f7]">
-                    {anomalies.map((a, i) => {
-                      const sd  = a.type === 'high_shipping' ? shippingDetails[a.order_name] : undefined
-                      const ctx = a.type === 'high_shipping' ? shippingContext[a.order_name]  : undefined
-
-                      if (a.type === 'high_shipping') {
-                        const row        = rows.find(r => r.order_name === a.order_name)
-                        const totalUsd   = row ? (row.service_price + row.shipping_price) : (a.logistician_shipping ?? 0)
-                        const totalEur      = totalUsd * usdEurRate
-                        const clientPaidEur = sd?.customer_paid ?? 0
-                        const clientPaidUsd = usdEurRate > 0 ? clientPaidEur / usdEurRate : 0
-                        const netCost       = totalUsd - clientPaidUsd   // en $
-                        const isIntl        = sd && !EU_MEMBER_STATES.has(sd.country_code)
-                        const isCovered     = clientPaidUsd > 0 && clientPaidUsd >= totalUsd
-                        const verdict    =
-                          isCovered ? { label: 'Couvert', color: 'green' } :
-                          isIntl    ? { label: 'International', color: 'gray' } :
-                          sd        ? { label: 'À contester', color: 'red' } : null
-
-                        return (
-                          <div key={i} className="px-5 py-4 space-y-3">
-                            {/* Header */}
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-[#fff3cd] text-[#b45309]">
-                                Shipping élevé
-                              </span>
-                              <span className="font-mono text-xs font-semibold text-[#1a1a2e]">{a.order_name}</span>
-                              {sd && (
-                                <span className="text-xs text-[#6b6b63]">
-                                  {countryFlag(sd.country_code)} {sd.country}
-                                </span>
-                              )}
-                              {verdict && (
-                                <span className={`ml-auto text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
-                                  verdict.color === 'red'   ? 'bg-[#fce8ea] text-[#c7293a]' :
-                                  verdict.color === 'green' ? 'bg-[#e6f4ec] text-[#1a7f4b]' :
-                                  'bg-[#f0f0ee] text-[#6b6b63]'
-                                }`}>
-                                  {verdict.label}
-                                </span>
-                              )}
-                            </div>
-
-                            {/* 3 chiffres clés */}
-                            <div className="grid grid-cols-3 gap-2">
-                              <div className="bg-[#f8f8f7] rounded-xl p-3 text-center">
-                                <p className="text-[10px] text-[#9b9b93] mb-1">Facturé (logisticien)</p>
-                                <p className="text-base font-bold text-[#1a1a2e]">${totalUsd.toFixed(2)}</p>
-                                <p className="text-[10px] text-[#c0bfba] mt-0.5">{totalEur.toFixed(2)}€</p>
-                              </div>
-                              <div className="bg-[#f0fdf4] rounded-xl p-3 text-center">
-                                <p className="text-[10px] text-[#9b9b93] mb-1">Client a payé</p>
-                                <p className="text-base font-bold text-[#1a7f4b]">
-                                  {clientPaidUsd > 0 ? `$${clientPaidUsd.toFixed(2)}` : '—'}
-                                </p>
-                                {clientPaidEur > 0 && <p className="text-[10px] text-[#c0bfba] mt-0.5">{clientPaidEur.toFixed(2)}€</p>}
-                              </div>
-                              <div className={`rounded-xl p-3 text-center ${isCovered ? 'bg-[#f0fdf4]' : netCost > 30 ? 'bg-[#fff8ec]' : 'bg-[#f8f8f7]'}`}>
-                                <p className="text-[10px] text-[#9b9b93] mb-1">Coût net Mōom</p>
-                                <p className={`text-base font-bold ${isCovered ? 'text-[#1a7f4b]' : netCost > 30 ? 'text-[#b45309]' : 'text-[#1a1a2e]'}`}>
-                                  {isCovered ? '$0.00' : `$${netCost.toFixed(2)}`}
-                                </p>
-                              </div>
-                            </div>
-
-                            {/* Taux + contexte France */}
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="text-[11px] text-[#9b9b93]">
-                                {ctx && ctx.similar_orders_count > 0
-                                  ? `En France (~${ctx.order_item_count} art.) : ~$${ctx.similar_avg_shipping.toFixed(0)} de shipping`
-                                  : ''}
-                              </p>
-                              <p className="text-[10px] text-[#c0bfba] shrink-0">1$ = {usdEurRate.toFixed(4)}€</p>
-                            </div>
-                          </div>
-                        )
-                      }
-
-                      // double_billing / suspicious — carte simple
-                      return (
-                        <div key={i} className="flex items-start justify-between px-5 py-3.5 gap-4">
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 mb-0.5">
-                              <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md ${
-                                a.type === 'double_billing' ? 'bg-[#fce8ea] text-[#c7293a]'
-                                  : a.type === 'high_service' ? 'bg-[#fff3cd] text-[#b45309]'
-                                  : 'bg-[#f0f0ee] text-[#6b6b63]'
-                              }`}>
-                                {a.type === 'double_billing' ? 'Double billing'
-                                  : a.type === 'high_service' ? 'Service fee élevé'
-                                  : 'Suspect'}
-                              </span>
-                              <span className="font-mono text-xs text-[#1a1a2e]">{a.order_name}</span>
-                            </div>
-                            <p className="text-xs text-[#9b9b93]">{a.detail}</p>
-                          </div>
-                          <p className="text-sm font-semibold text-[#c7293a] tabular-nums shrink-0">${a.amount.toFixed(2)}</p>
-                        </div>
-                      )
-                    })}
-                  </div>
-                )}
-
+                <div className="flex items-center gap-1 bg-[#f5f5f3] rounded-xl p-0.5">
+                  {([['all', 'Tout'], ['red', 'À réclamer'], ['orange', 'À justifier']] as const).map(([k, l]) => (
+                    <button key={k} onClick={() => setAnoFilter(k)}
+                      className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors ${anoFilter === k ? 'bg-white shadow-sm text-[#1a1a2e]' : 'text-[#6b6b63]'}`}>{l}</button>
+                  ))}
+                </div>
+                <input value={anoSearch} onChange={e => setAnoSearch(e.target.value)} placeholder="N° de commande…"
+                  className="w-40 rounded-xl border border-[#e8e4e0] px-3 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-[#aeb0c9]/40" />
               </div>
-
-              {/* Right — AI Analysis + FW chart */}
-              <div className="space-y-4">
-
-                {/* AI Analysis */}
-                <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] p-5">
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-2">
-                      <Sparkles size={14} className="text-[#aeb0c9]" />
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63]">Analyse IA</p>
-                    </div>
-                    <button
-                      onClick={handleAI}
-                      disabled={aiLoading}
-                      className="px-4 py-1.5 rounded-xl bg-[#1a1a2e] text-white text-xs font-semibold disabled:opacity-40 hover:bg-[#2a2a3e] transition-colors"
-                    >
-                      {aiLoading ? 'Analyse en cours…' : "Analyser avec l'IA"}
-                    </button>
-                  </div>
-                  {aiText ? (
-                    <div className="space-y-3">
-                      {aiText.split('\n\n').map((line, i) => (
-                        <p key={i} className="text-sm text-[#1a1a2e] leading-relaxed">{line}</p>
-                      ))}
-                    </div>
+              {/* Verdict du mois affiché */}
+              {anoData && month && (
+                <div className={`px-5 py-3 border-b text-sm ${monthClaim > 0 ? 'bg-[#fef2f2] border-[#fecaca] text-[#b91c1c]' : 'bg-[#f0fdf4] border-[#bbf7d0] text-[#15803d]'}`}>
+                  {monthClaim > 0 ? (
+                    <><b className="capitalize">{monthLabel}</b> : <b>{eur0(monthClaim)}</b> à réclamer sur ce mois ({monthClaimOrders} commande{monthClaimOrders > 1 ? 's' : ''}).</>
                   ) : (
-                    <p className="text-xs text-[#9b9b93]">Cliquez sur Analyser pour obtenir un verdict en français sur cette facture.</p>
+                    <><b className="capitalize">{monthLabel}</b> : rien à réclamer sur ce mois.{otherClaimMonths.length > 0 && <span className="text-[#6b6b63]"> Les {eur0(anoData.claim)} à réclamer concernent {otherClaimMonths.map(fmtMonth).join(', ')}.</span>}</>
                   )}
                 </div>
-
-                {/* Monthly FW chart */}
-                {chartData.length > 0 && (
-                  <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] p-5">
-                    <div className="flex items-center gap-2 mb-5">
-                      <TrendingUp size={14} className="text-[#aeb0c9]" />
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63]">Total facturé / mois</p>
-                    </div>
-                    <div className="flex items-end gap-3 h-28">
-                      {chartData.map((d) => {
-                        const h   = Math.max(4, Math.round(((d.normal_total||0) / maxTotal) * 96))
-                        const lbl = new Date(d.month + '-02').toLocaleDateString('fr-FR', { month: 'short' })
-                        return (
-                          <div key={d.month} className="flex-1 flex flex-col items-center gap-1">
-                            <p className="text-[10px] font-semibold text-[#1a1a2e]">${Math.round((d.normal_total||0))}</p>
-                            <div className="w-full rounded-t-lg bg-[#aeb0c9]/60" style={{ height: h }} />
-                            <p className="text-[10px] text-[#9b9b93]">{lbl}</p>
-                          </div>
-                        )
-                      })}
-                    </div>
+              )}
+              {(() => {
+                const cnt = isMonthScope ? (auditMonthData?.split_count ?? 0) : auditAll.reduce((s, a) => s + (a.split_count || 0), 0)
+                if (!cnt) return null
+                return (
+                  <div className="px-5 py-3 bg-[#f4f6ff] border-b border-[#e8ecfb] text-xs text-[#3730a3]">
+                    📦 {cnt} envois fractionnés · surcoût vs coût attendu <b>{eur0(fractionnement)}</b> ({scopeLabel})
                   </div>
-                )}
+                )
+              })()}
+              {(() => {
+                if (!anoData) return <div className="px-5 py-8 text-center text-sm text-[#9b9b93]">Chargement…</div>
+                const q = anoSearch.trim().toLowerCase()
+                const groups = anoData.groups
+                  .filter(g => anoFilter === 'all' || g.level === anoFilter)
+                  .map(g => ({ ...g, orders: g.orders.filter(o => (!q || o.order_key.toLowerCase().includes(q)) && (anoScope === 'all' || (month && o.months.includes(month)))) }))
+                  .filter(g => g.orders.length > 0)
+                if (groups.length === 0) return (
+                  <div className="px-5 py-8 flex flex-col items-center gap-2 text-center">
+                    <CheckCircle size={24} className="text-[#1a7f4b]" />
+                    <p className="text-sm font-medium text-[#1a7f4b]">Aucune anomalie{anoScope === 'month' ? ' sur ce mois' : q || anoFilter !== 'all' ? ' pour ce filtre' : ''}</p>
+                  </div>
+                )
+                return (
+                  <div className="divide-y divide-[#f0f0ee]">
+                    {groups.map((g) => (
+                      <details key={g.rule} open={!!q || anoFilter !== 'all' || anoScope === 'month'}>
+                        <summary className="flex items-center gap-2 px-5 py-3 cursor-pointer list-none hover:bg-[#faf9f8]">
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${g.level === 'red' ? 'bg-[#fce8ea] text-[#c7293a]' : 'bg-[#fff3cd] text-[#b45309]'}`}>{g.rule}</span>
+                          <span className="text-sm font-medium text-[#1a1a2e]">{g.label}</span>
+                          <span className="text-xs text-[#9b9b93]">· {g.orders.length} cmd</span>
+                          <span className={`ml-auto text-sm font-bold tabular-nums ${g.level === 'red' ? 'text-[#c7293a]' : 'text-[#b45309]'}`}>{eur0(g.orders.reduce((s, o) => s + o.amount, 0))}</span>
+                        </summary>
+                        {RULE_HELP[g.rule] && <p className="px-5 pb-2 -mt-1 text-[11px] text-[#9b9b93]">{RULE_HELP[g.rule]}</p>}
+                        <div className="divide-y divide-[#f8f8f7] bg-[#fcfcfb]">
+                          {g.orders.slice(0, 80).map((o) => (
+                            <button key={o.order_key} onClick={() => setDrillKey(o.order_key)} className="w-full flex items-center gap-3 px-5 py-2 text-left hover:bg-[#f0f0ee] transition-colors">
+                              <span className="font-mono text-xs text-[#4338ca]">{o.order_key}</span>
+                              {o.is_split && <span className="text-[9px] px-1 py-0.5 rounded bg-[#eef2ff] text-[#4338ca]">fractionné</span>}
+                              <span className="text-[10px] text-[#9b9b93]">{o.months.join(', ')}</span>
+                              <span className="ml-auto text-xs font-semibold text-[#1a1a2e] tabular-nums">{eur2(o.amount)}</span>
+                              <span className="text-[10px] text-[#c0bfba] w-16 text-right">${o.amount.toFixed(2)}</span>
+                            </button>
+                          ))}
+                          {g.orders.length > 80 && <div className="px-5 py-2 text-[11px] text-[#9b9b93]">… {g.orders.length - 80} autres</div>}
+                        </div>
+                      </details>
+                    ))}
+                  </div>
+                )
+              })()}
+            </div>
 
+            {/* Colonne droite collante : coût attendu + évolution */}
+            <div className="w-full lg:w-80 shrink-0 lg:sticky lg:top-4 flex flex-col gap-4">
+
+            {/* Coût attendu (audit figé Lot 3) */}
+            <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] p-5">
+              <div className="flex items-center gap-2 mb-4">
+                <Scale size={14} className="text-[#aeb0c9]" />
+                <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63]">Coût attendu — {monthLabel || 'mois'}</p>
+                <button onClick={refreshAudit} disabled={auditRefreshing || !month} title="Recalculer depuis Shopify (poids/pays)"
+                  className="ml-auto text-[10px] px-2 py-1 rounded-lg border border-[#e8e4e0] text-[#6b6b63] hover:bg-[#f5f5f3] disabled:opacity-40 flex items-center gap-1">
+                  {auditRefreshing ? <Loader2 size={11} className="animate-spin" /> : null}{auditRefreshing ? 'Calcul…' : 'Rafraîchir'}
+                </button>
               </div>
+              {!auditMonthData ? (
+                <p className="text-xs text-[#9b9b93]">Audit non calculé pour ce mois. Clique « Rafraîchir » (quelques secondes).</p>
+              ) : (
+                <div className="space-y-2 text-sm">
+                  <div className="flex justify-between"><span className="text-[#6b6b63]">Surfacturation vs attendu</span><b className="text-[#b45309]">{eur0(auditMonthData.surcharge_strong)}</b></div>
+                  {auditMonthData.surcharge_ch > 0 && <div className="flex justify-between text-xs"><span className="text-[#9b9b93]">dont Suisse (douane, à part)</span><span className="text-[#9b7d1f]">{eur0(auditMonthData.surcharge_ch)}</span></div>}
+                  <div className="flex justify-between"><span className="text-[#6b6b63]">Fractionnement ({auditMonthData.split_count})</span><b className="text-[#b45309]">{eur0(auditMonthData.split_surcharge)}</b></div>
+                  <div className="flex justify-between text-xs pt-1 border-t border-[#f0f0ee]"><span className="text-[#9b9b93]">Couverture poids</span><span className="text-[#6b6b63]">{Math.round((auditMonthData.weight_coverage || 0) * 100)}% · {auditMonthData.orders} cmd</span></div>
+                  <p className="text-[10px] text-[#c0bfba]">Figé le {new Date(auditMonthData.computed_at).toLocaleDateString('fr-FR')} · 1 $ = {Number(auditMonthData.usd_eur).toFixed(3)} €</p>
+                </div>
+              )}
+            </div>
+
+            {/* Évolution — total facturé par mois */}
+            {chartData.length > 0 && (
+              <div className="bg-white rounded-[16px] shadow-[0_2px_12px_rgba(0,0,0,0.06)] p-5">
+                <div className="flex items-center gap-2 mb-5">
+                  <TrendingUp size={14} className="text-[#aeb0c9]" />
+                  <p className="text-[10px] font-semibold uppercase tracking-[0.1em] text-[#6b6b63]">Total facturé / mois (€)</p>
+                </div>
+                <div className="flex items-end gap-2 h-36">
+                  {chartData.map((d) => {
+                    const h = Math.max(4, Math.round(((d.normal_total || 0) / maxTotal) * 120))
+                    const lbl = new Date(d.month + '-02').toLocaleDateString('fr-FR', { month: 'short' })
+                    const active = d.month === month
+                    return (
+                      <button key={d.month} onClick={() => loadHistoricalMonth(d.month)} className="flex-1 flex flex-col items-center gap-1 group">
+                        <p className={`text-[9px] font-semibold ${active ? 'text-[#1a1a2e]' : 'text-[#9b9b93]'}`}>{Math.round((d.normal_total || 0) * fxRate / 1000)}k€</p>
+                        <div className={`w-full rounded-t-lg transition-colors ${active ? 'bg-[#1a1a2e]' : 'bg-[#aeb0c9]/60 group-hover:bg-[#aeb0c9]'}`} style={{ height: h }} />
+                        <p className={`text-[9px] ${active ? 'text-[#1a1a2e] font-semibold' : 'text-[#9b9b93]'}`}>{lbl}</p>
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="text-[10px] text-[#c0bfba] mt-3 text-center">Clique une barre pour ouvrir le mois</p>
+              </div>
+            )}
+
+            </div>{/* fin colonne droite */}
             </div>
           </>
         )}
@@ -906,6 +892,70 @@ Historique FW : ${history.map(h => `${h.month}: ${h.fw_count} FW ($${h.fw_total?
 
       </div>
 
+      {/* Drill-down : historique complet d'une commande (toutes lignes, tous mois) */}
+      {drillKey && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/30 backdrop-blur-sm" onClick={() => setDrillKey(null)}>
+          <div className="bg-white rounded-[20px] shadow-2xl w-full max-w-2xl max-h-[85vh] overflow-hidden flex flex-col" onClick={e => e.stopPropagation()}>
+            <div className="px-6 py-4 border-b border-[#f0f0ee] flex items-center gap-3">
+              <span className="font-mono text-sm font-bold text-[#1a1a2e]">{drillKey}</span>
+              {storeHandle && (
+                <a href={`https://admin.shopify.com/store/${storeHandle}/orders?query=${encodeURIComponent(drillKey.replace('#', ''))}`} target="_blank" rel="noreferrer"
+                  className="text-xs text-[#4338ca] hover:underline">Shopify ↗</a>
+              )}
+              <button onClick={() => setDrillKey(null)} className="ml-auto text-[#9b9b93] hover:text-[#1a1a2e] text-xl leading-none">×</button>
+            </div>
+            {!drillData ? (
+              <div className="px-6 py-12 text-center text-sm text-[#9b9b93]"><Loader2 size={18} className="inline animate-spin" /> Chargement…</div>
+            ) : (
+              <div className="overflow-y-auto">
+                <table className="w-full text-sm">
+                  <thead className="sticky top-0 bg-[#faf9f8] text-[10px] uppercase tracking-wide text-[#9b9b93]">
+                    <tr>
+                      <th className="text-left px-6 py-2 font-semibold">Mois</th>
+                      <th className="text-left px-3 py-2 font-semibold">Type</th>
+                      <th className="text-left px-3 py-2 font-semibold">Ligne</th>
+                      <th className="text-right px-3 py-2 font-semibold">Transport</th>
+                      <th className="text-right px-3 py-2 font-semibold">Prépa</th>
+                      <th className="text-right px-3 py-2 font-semibold">Taxes</th>
+                      <th className="text-right px-6 py-2 font-semibold">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#f4f4f2]">
+                    {drillData.lines.map((l, i) => (
+                      <tr key={i} className={l.line_type === 'credit' ? 'bg-[#f0fdf4]' : l.line_type === 'resend' ? 'bg-[#fefce8]' : ''}>
+                        <td className="px-6 py-2 text-xs text-[#6b6b63]">{l.invoice_month}</td>
+                        <td className="px-3 py-2">
+                          <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${l.line_type === 'credit' ? 'bg-[#dcfce7] text-[#15803d]' : l.line_type === 'resend' ? 'bg-[#fef9c3] text-[#a16207]' : 'bg-[#f1f5f9] text-[#475569]'}`}>
+                            {l.line_type === 'credit' ? 'avoir' : l.line_type === 'resend' ? 'renvoi' : 'charge'}
+                          </span>
+                          {l.is_fw && <span className="ml-1 text-[9px] px-1 py-0.5 rounded bg-[#eef2ff] text-[#4338ca]">FR</span>}
+                        </td>
+                        <td className="px-3 py-2 text-[11px] text-[#9b9b93] font-mono truncate max-w-[140px]">{l.raw_order_name}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-xs">{l.shipping ? `$${l.shipping.toFixed(2)}` : '–'}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-xs">{l.service ? `$${l.service.toFixed(2)}` : '–'}</td>
+                        <td className="px-3 py-2 text-right tabular-nums text-xs">{l.duties ? `$${l.duties.toFixed(2)}` : '–'}</td>
+                        <td className={`px-6 py-2 text-right tabular-nums text-xs font-semibold ${l.total < 0 ? 'text-[#15803d]' : 'text-[#1a1a2e]'}`}>
+                          {(l.total * (drillData.fx || fxRate)).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+                          <span className="block text-[10px] font-normal text-[#c0bfba]">${l.total.toFixed(2)}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-[#e8e4e0] bg-[#faf9f8]">
+                      <td colSpan={6} className="px-6 py-3 text-xs font-semibold text-[#6b6b63]">Solde net de la commande</td>
+                      <td className={`px-6 py-3 text-right tabular-nums text-sm font-bold ${drillData.net < 0 ? 'text-[#15803d]' : 'text-[#1a1a2e]'}`}>
+                        {(drillData.net * (drillData.fx || fxRate)).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} €
+                        <span className="block text-[10px] font-normal text-[#9b9b93]">${drillData.net.toFixed(2)}</span>
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
     </div>
   )
@@ -935,7 +985,7 @@ interface ContestData {
 
 const ZONE_LABEL: Record<string, string> = { FR: 'France', UE: 'UE hors FR', CH: 'Suisse', DOM: 'DOM-TOM', X: 'Autre' }
 
-function ContestationView({ rate, months, onPickMonth }: { rate: number; months: string[]; onPickMonth: (m: string) => void }) {
+function ContestationView({ brand, rate, months, onPickMonth }: { brand: string; rate: number; months: string[]; onPickMonth: (m: string) => void }) {
   const [data, setData]       = useState<ContestData | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError]     = useState('')
@@ -945,13 +995,19 @@ function ContestationView({ rate, months, onPickMonth }: { rate: number; months:
     if (!m) return
     setLoading(true); setError(''); setData(null)
     try {
-      const d = await fetch(`/api/factures-logisticien/contestation?month=${m}&rate=${rate}`).then(r => r.json())
+      const res = await fetch(`/api/factures-logisticien/contestation?month=${m}&rate=${rate}&brand=${brand}`, { signal: AbortSignal.timeout(120000) })
+      const d = await res.json()
       if (d.error) { setError(d.error); return }
       setData(d); setLoadedMonth(m)
-    } catch (e) { setError(String(e)) } finally { setLoading(false) }
+    } catch {
+      setError("L'audit n'a pas répondu (volume du mois trop lourd ou Shopify lent). Réessaie dans un instant.")
+    } finally { setLoading(false) }
   }
 
   const fmt = (n: number) => `$${n.toFixed(2)}`
+  // € pour l'affichage écran, au taux figé du mois audité (data.usdEur) ; le PDF reste en $ (devise de facturation Hao).
+  const fxC = data?.usdEur ?? rate
+  const eurC0 = (usd: number) => `${Math.round(usd * fxC).toLocaleString('fr-FR')} €`
   const sortedMonths = [...months].sort().reverse()
 
   // Export PDF : construit un rapport imprimable (→ « Enregistrer en PDF ») à envoyer au logisticien.
@@ -1002,7 +1058,7 @@ function ContestationView({ rate, months, onPickMonth }: { rate: number; months:
       <div className={`rounded-[16px] border p-4 ${muted ? 'bg-[#faf9f7] border-[#e8e4e0]' : 'bg-white border-[#f3d6d9] shadow-[0_2px_12px_rgba(0,0,0,0.05)]'}`}>
         <div className="flex items-center justify-between mb-3">
           <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#6b6b63]">{title}</p>
-          <p className={`text-sm font-bold ${muted ? 'text-[#9b7d1f]' : 'text-[#c7293a]'}`}>{fmt(total)}</p>
+          <p className={`text-sm font-bold text-right ${muted ? 'text-[#9b7d1f]' : 'text-[#c7293a]'}`}>{eurC0(total)}<span className="block text-[10px] font-normal text-[#c0bfba]">{fmt(total)}</span></p>
         </div>
         {items.length === 0 ? (
           <p className="text-xs text-[#9b9b93] py-2">Aucune commande dans cette catégorie ce mois-ci.</p>
@@ -1091,8 +1147,11 @@ function ContestationView({ rate, months, onPickMonth }: { rate: number; months:
         </div>
       )}
       {error && (
-        <div className="flex items-center gap-2 px-4 py-3 bg-red-50 border border-red-100 rounded-xl text-sm text-red-700">
-          <AlertTriangle size={15} /> {error}
+        <div className="flex items-center gap-3 px-4 py-3 bg-red-50 border border-red-100 rounded-xl text-sm text-red-700">
+          <AlertTriangle size={15} className="shrink-0" /> <span className="flex-1">{error}</span>
+          {loadedMonth || sortedMonths[0] ? (
+            <button onClick={() => run(loadedMonth || sortedMonths[0])} className="shrink-0 px-3 py-1.5 rounded-lg bg-white border border-red-200 text-red-700 font-medium hover:bg-red-100">Réessayer</button>
+          ) : null}
         </div>
       )}
 

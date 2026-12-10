@@ -127,10 +127,9 @@ export async function GET(req: NextRequest) {
       ordersByMonth.set(ym, { total, sample: total - billable, billable })
     }
 
-    // Dépôt Bourges — origine pour estimer la distance (donc le variable) par zone.
-    const BOURGES = { lat: 47.0810, lng: 2.3988 }
-    // Bordeaux — dépôt du sous-traitant envisagé (pour le testeur de grille 3PL).
-    const BORDEAUX = { lat: 44.8378, lng: -0.5792 }
+    // Dépôt de Bordeaux (Ambarès-et-Lagrave) — origine pour estimer la distance
+    // (donc le variable) par zone. Mêmes coords que le départ des tournées.
+    const DEPOT = { lat: 44.942786, lng: -0.51302 }
     const ROAD_FACTOR = 1.3  // route ≈ 1.3 × distance à vol d'oiseau
     const gridStopsRaw: { ym: string; km: number; panels: number }[] = []
     const haversineKm = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) => {
@@ -170,11 +169,11 @@ export async function GET(req: NextRequest) {
           const z = zm.get(zone) ?? { panels: 0, stops: 0, sumDist: 0 }
           z.panels += panels
           z.stops += 1
-          z.sumDist += haversineKm(BOURGES, { lat: Number(s.lat), lng: Number(s.lng) })
+          z.sumDist += haversineKm(DEPOT, { lat: Number(s.lat), lng: Number(s.lng) })
           zm.set(zone, z)
           zoneByMonth.set(ym, zm)
-          // Données pour le testeur de grille 3PL (distance routière depuis Bordeaux)
-          gridStopsRaw.push({ ym, km: Math.round(haversineKm(BORDEAUX, { lat: Number(s.lat), lng: Number(s.lng) }) * ROAD_FACTOR), panels })
+          // Données pour le testeur de grille 3PL (distance routière depuis le dépôt)
+          gridStopsRaw.push({ ym, km: Math.round(haversineKm(DEPOT, { lat: Number(s.lat), lng: Number(s.lng) }) * ROAD_FACTOR), panels })
         }
       }
       if (stops.length < PAGE) break
@@ -242,7 +241,7 @@ export async function GET(req: NextRequest) {
     // La feuille ne ventile pas par zone : on ESTIME. Le fixe (salaire, leasing,
     // dépôt) est réparti à plat par panneau (il ne dépend pas de la zone) ; le
     // variable (carburant, péages) est réparti au prorata de la distance depuis
-    // Bourges × panneaux → une zone 2× plus loin « porte » ~2× le variable/panneau.
+    // le dépôt × panneaux → une zone 2× plus loin « porte » ~2× le variable/panneau.
     const completeSet = new Set(complete.map(m => m.month))
     const zoneAgg = new Map<string, { panels: number; stops: number; sumDist: number }>()
     for (const [ym, zm] of zoneByMonth) {

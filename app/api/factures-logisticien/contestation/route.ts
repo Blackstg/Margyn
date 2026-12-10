@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { shopifyCreds } from '@/lib/invoices/brandShopify'
 
 export const maxDuration = 300
-
-const MOOM_SHOP  = process.env.SHOPIFY_MOOM_SHOP!
-const MOOM_TOKEN = process.env.SHOPIFY_MOOM_ACCESS_TOKEN!
 
 function getAdmin() {
   return createClient(
@@ -40,7 +38,9 @@ const median = (a: number[]) => {
 interface ShopOrder { name: string; weight_g: number; items: number; cc: string; cust_ship_eur: number }
 
 // Bulk fetch a month of Moom orders with everything we need to audit shipping.
-async function fetchMonthShopify(month: string): Promise<Record<string, ShopOrder>> {
+// `needed` = noms de commandes facturées ; on arrête la pagination dès qu'elles
+// sont toutes trouvées (évite de parcourir tout le mois Shopify sur les gros volumes).
+async function fetchMonthShopify(month: string, shop: string, token: string, needed?: Set<string>): Promise<Record<string, ShopOrder>> {
   const [y, m] = month.split('-')
   const from = `${y}-${m.padStart(2, '0')}-01T00:00:00Z`
   const to   = new Date(parseInt(y), parseInt(m), 1).toISOString().slice(0, 10) + 'T00:00:00Z'
@@ -52,12 +52,15 @@ async function fetchMonthShopify(month: string): Promise<Record<string, ShopOrde
   do {
     let url: string
     if (first) {
-      url = `https://${MOOM_SHOP}/admin/api/2024-01/orders.json?${new URLSearchParams({ status: 'any', created_at_min: from, created_at_max: to, limit: '250', fields })}`
+      url = `https://${shop}/admin/api/2024-01/orders.json?${new URLSearchParams({ status: 'any', created_at_min: from, created_at_max: to, limit: '250', fields })}`
       first = false
     } else {
-      url = `https://${MOOM_SHOP}/admin/api/2024-01/orders.json?limit=250&fields=${fields}&page_info=${pageInfo}`
+      url = `https://${shop}/admin/api/2024-01/orders.json?limit=250&fields=${fields}&page_info=${pageInfo}`
     }
-    const res = await fetch(url, { headers: { 'X-Shopify-Access-Token': MOOM_TOKEN } })
+    let res: Response
+    try {
+      res = await fetch(url, { headers: { 'X-Shopify-Access-Token': token }, signal: AbortSignal.timeout(25000) })
+    } catch { break }   // timeout/réseau : on garde les pages déjà récupérées
     if (!res.ok) break
     const { orders } = await res.json() as {
       orders: Array<{
@@ -76,6 +79,8 @@ async function fetchMonthShopify(month: string): Promise<Record<string, ShopOrde
         cust_ship_eur: (o.shipping_lines ?? []).reduce((s, x) => s + parseFloat(x.price ?? '0'), 0),
       }
     }
+    // Toutes les commandes facturées trouvées → inutile de paginer plus loin.
+    if (needed && needed.size && [...needed].every(n => out[n])) break
     const link = res.headers.get('Link') ?? ''
     const next = link.match(/<[^>]+[?&]page_info=([^&>]+)[^>]*>;\s*rel="next"/)
     pageInfo = next ? next[1] : null
@@ -91,12 +96,12 @@ interface JoinedRow {
 // Join facture ↔ Shopify (poids/articles/pays) pour un mois donné. Réutilisé pour
 // le mois courant ET les mois précédents (comparaison historique des prix).
 async function buildJoined(
-  admin: ReturnType<typeof getAdmin>, month: string, EUR_TO_USD: number,
+  admin: ReturnType<typeof getAdmin>, brand: string, shop: string, token: string, month: string, EUR_TO_USD: number,
 ): Promise<{ data: JoinedRow[]; noMatch: number; noWeight: number }> {
   const { data: summary } = await admin
     .from('logistician_invoice_summaries')
     .select('invoice_rows')
-    .eq('brand', 'moom').eq('month', month).maybeSingle()
+    .eq('brand', brand).eq('month', month).maybeSingle()
   const rawRows = (summary?.invoice_rows ?? []) as Array<{ order_name: string; shipping_price: number; service_price: number; total_price: number; isFW?: boolean }>
   if (!rawRows.length) return { data: [], noMatch: 0, noWeight: 0 }
 
@@ -110,11 +115,11 @@ async function buildJoined(
     billed[r.order_name] = b
   }
 
-  const shop = await fetchMonthShopify(month)
+  const shopData = await fetchMonthShopify(month, shop, token, new Set(Object.keys(billed)))
   const data: JoinedRow[] = []
   let noMatch = 0, noWeight = 0
   for (const [order, b] of Object.entries(billed)) {
-    const s = shop[order]
+    const s = shopData[order]
     if (!s) { noMatch++; continue }
     if (!s.weight_g) noWeight++
     data.push({
@@ -133,20 +138,32 @@ function prevMonthOf(ym: string): string {
 export async function GET(req: NextRequest) {
   const month = req.nextUrl.searchParams.get('month')
   if (!month) return NextResponse.json({ error: 'month requis' }, { status: 400 })
+  const brand = req.nextUrl.searchParams.get('brand') ?? 'moom'
+  const { shop, token } = shopifyCreds(brand)
+  if (!shop || !token) return NextResponse.json({ error: `Shopify non configuré pour ${brand}` }, { status: 400 })
   // 1 USD = usdEur EUR  → EUR→USD = /usdEur. Défaut 0.92 (non stocké par commande).
   const usdEur = parseFloat(req.nextUrl.searchParams.get('rate') ?? '0.92') || 0.92
   const EUR_TO_USD = 1 / usdEur
 
   const admin = getAdmin()
-  const { data, noMatch, noWeight } = await buildJoined(admin, month, EUR_TO_USD)
+
+  // Mois courant + 2 mois précédents récupérés EN PARALLÈLE (sinon 3 fetchs Shopify
+  // séquentiels → timeout de la fonction sur les gros mois comme novembre).
+  const prevMonths = [prevMonthOf(month), prevMonthOf(prevMonthOf(month))]
+  const [cur, ...prevs] = await Promise.all([
+    buildJoined(admin, brand, shop, token, month, EUR_TO_USD),
+    ...prevMonths.map(mm => buildJoined(admin, brand, shop, token, mm, EUR_TO_USD).catch(() => ({ data: [], noMatch: 0, noWeight: 0 }))),
+  ])
+  const { data, noMatch, noWeight } = cur
   if (!data.length) return NextResponse.json({ error: 'Aucune facture stockée pour ce mois' }, { status: 404 })
 
   // ── Historique : 2 mois précédents, pour détecter les hausses de prix ─────────
   // Médiane du prix d'expédition par profil (zone × taille) + $/kg médian par mois.
   const histByProfile = new Map<string, number[]>()
   const perKgByMonth: { month: string; perKg: number }[] = []
-  for (let mm = prevMonthOf(month), i = 0; i < 2; mm = prevMonthOf(mm), i++) {
-    const prev = await buildJoined(admin, mm, EUR_TO_USD)
+  for (let i = 0; i < prevs.length; i++) {
+    const mm = prevMonths[i]
+    const prev = prevs[i]
     if (!prev.data.length) continue
     for (const d of prev.data) {
       if (d.zone === 'X' || !(d.ship > 0)) continue
