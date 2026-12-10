@@ -27,17 +27,25 @@ export async function loadHistory(withEmbedding = false, brand?: string): Promis
     const cols = withEmbedding
       ? 'ticket_id, subject, customer_message, agent_reply, created_at, embedding, category, brand'
       : 'ticket_id, subject, customer_message, agent_reply, created_at, brand'
-    let query = sb.from('sav_history_examples').select(cols).order('created_at', { ascending: true })
-    // Cloisonnement par marque : un ticket Bowa ne récupère QUE des réponses Bowa.
-    if (brand) query = query.eq('brand', brand)
-    const { data, error } = await query
-    if (error) {
-      // Colonnes embedding/category/brand pas encore migrées → repli progressif.
-      if (withEmbedding) return loadHistory(false, brand)
-      if (brand)         return loadHistory(false)
-      console.warn('[SAV] loadHistory error:', error.message); return []
+    // Paginé par 1 000 (plafond PostgREST) : avant, seuls les 1 000 exemples les
+    // plus ANCIENS de la marque étaient chargés (3 987 en base au 10/12/2026).
+    const out: HistoryExample[] = []
+    const PAGE = 1000
+    for (let from = 0; ; from += PAGE) {
+      let query = sb.from('sav_history_examples').select(cols).order('id', { ascending: true }).range(from, from + PAGE - 1)
+      // Cloisonnement par marque : un ticket Bowa ne récupère QUE des réponses Bowa.
+      if (brand) query = query.eq('brand', brand)
+      const { data, error } = await query
+      if (error) {
+        // Colonnes embedding/category/brand pas encore migrées → repli progressif.
+        if (withEmbedding) return loadHistory(false, brand)
+        if (brand)         return loadHistory(false)
+        console.warn('[SAV] loadHistory error:', error.message); return []
+      }
+      out.push(...((data ?? []) as unknown as HistoryExample[]))
+      if (!data || data.length < PAGE) break
     }
-    return (data ?? []) as unknown as HistoryExample[]
+    return out
   } catch (e) {
     console.warn('[SAV] loadHistory exception:', e)
     return []

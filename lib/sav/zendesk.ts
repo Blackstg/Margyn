@@ -100,18 +100,23 @@ function isOutboundOpener(c: { via?: { channel?: string } }, index: number) {
 export async function getNewTickets(brand: SavBrand = 'moom'): Promise<ZendeskTicket[]> {
   // Zendesk: listing the same field twice = OR; tags filter done in code
   // "pending" is included — agents sometimes set tickets to pending while awaiting info
+  // Paginé : avant, seule la 1re page (100 tickets, les plus anciens) était lue →
+  // au-delà, les tickets les plus récents n'apparaissaient jamais. La recherche
+  // Zendesk plafonne à 1 000 résultats (10 pages de 100).
   const query = encodeURIComponent('type:ticket status:new status:open status:pending')
-  const res = await fetchWithRetry(
-    `${await base(brand)}/search.json?query=${query}&sort_by=created_at&sort_order=asc&include=tickets(users)`,
-    { headers: await authHeaders(brand), cache: 'no-store' },
-    3,
-    1000,
-  )
-  if (!res.ok) throw new Error(`[Zendesk] getNewTickets ${res.status}: ${await res.text()}`)
-
-  const data = await res.json() as { results?: ZendeskTicket[]; users?: { id: number; name: string; email: string }[] }
-  const users = new Map((data.users ?? []).map(u => [u.id, u]))
-  return (data.results ?? [])
+  const headers = await authHeaders(brand)
+  let url: string | null = `${await base(brand)}/search.json?query=${query}&sort_by=created_at&sort_order=asc&per_page=100&include=tickets(users)`
+  const results: ZendeskTicket[] = []
+  const users = new Map<number, { id: number; name: string; email: string }>()
+  for (let page = 0; url && page < 10; page++) {
+    const res = await fetchWithRetry(url, { headers, cache: 'no-store' }, 3, 1000)
+    if (!res.ok) throw new Error(`[Zendesk] getNewTickets ${res.status}: ${await res.text()}`)
+    const data = await res.json() as { results?: ZendeskTicket[]; users?: { id: number; name: string; email: string }[]; next_page?: string | null }
+    results.push(...(data.results ?? []))
+    for (const u of data.users ?? []) users.set(u.id, u)
+    url = data.next_page ?? null
+  }
+  return results
     .filter((t) => !t.tags.includes('vip') && !t.tags.includes('litige'))
     .map(t => ({ ...t, requester_name: users.get(t.requester_id)?.name, requester_email: users.get(t.requester_id)?.email }))
 }
