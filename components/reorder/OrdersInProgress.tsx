@@ -59,7 +59,7 @@ function OrderCard({ o, today, act, variants, brandLabel }: { o: ReorderOrder; t
   const editCost = editIds.reduce((a, id) => a + (edit[id] ?? 0) * (o.lines.find((l) => l.variantId === id)?.unitCost ?? varById.get(id)?.cost ?? 0), 0)
   function pdf() {
     printPO(o.lines.map((l) => ({ title: l.title, variantTitle: l.variantTitle, sku: l.sku, image: varById.get(l.variantId)?.image ?? null, qty: l.qty })),
-      brandLabel, o.orderedOn, o.arrivalOn, null, { supplier: o.supplier })
+      brandLabel, o.orderedOn, null, { supplier: o.supplier })
   }
   const [open, setOpen] = useState(false)
   const [prod, setProd] = useState(o.prodDoneOn)

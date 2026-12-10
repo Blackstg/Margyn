@@ -255,9 +255,9 @@ export default function ReapproPage() {
       lines: poLines.map((l) => ({ variantId: l.id, qty: l.qty })) })
     setValidating(false)
     if (!ok) { win?.close(); return }
-    printPO(poLines, brandLabel, today, addDays(today, leadDays(s)), win, { supplier: done?.supplier })
+    printPO(poLines, brandLabel, today, win, { supplier: done?.supplier })
     poCSV(poLines, brand, today)
-    setMessage(supplierMessage(poLines, brandLabel, today, addDays(today, s.fabDays)))
+    setMessage(supplierMessage(poLines, brandLabel, today))
     if (done) dirtyDrafts.current.delete(done.id)   // supprimé côté serveur avec la commande
     setDrafts((ds) => { const next = ds.filter((d) => d.id !== done?.id); return next.length ? next : [newDraft()] })
     setActiveDraft(0)
@@ -597,7 +597,7 @@ export default function ReapproPage() {
               <span className="font-bold text-[#1a1a2e]">{cartCost.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 })}</span>
             </div>
             <InvoiceImport brand={brand} variants={rows} act={act} onDone={(m) => { setToast(m); setSidebarOpen(false) }} />
-            <button onClick={() => s && previewPO(poLines, brandLabel, today, addDays(today, leadDays(s)), { supplier: current?.supplier, draft: true })} disabled={!poLines.length}
+            <button onClick={() => previewPO(poLines, brandLabel, today, { supplier: current?.supplier, draft: true })} disabled={!poLines.length}
               className="w-full flex items-center justify-center gap-2 px-4 py-2 border border-[#e8e4e0] bg-white text-[#1a1a2e] rounded-xl text-sm font-medium hover:border-[#aeb0c9] disabled:opacity-40">
               <Eye size={14} />Aperçu du PDF
             </button>

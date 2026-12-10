@@ -7,7 +7,8 @@ const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 export type PoOptions = { supplier?: string | null; draft?: boolean }
 
-function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null, opts: PoOptions = {}): string {
+// Jamais de date d'arrivée ni de fin de production sur le bon : c'est au fournisseur de l'annoncer.
+function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, opts: PoOptions = {}): string {
   const total = lines.reduce((s, l) => s + l.qty, 0)
   const rows = lines.map((l) => `
       <tr>
@@ -56,7 +57,6 @@ function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalO
     <div class="meta">
       ${opts.supplier ? `<div>Fournisseur : <strong>${esc(opts.supplier)}</strong></div>` : ''}
       <div>Date : <strong>${fmtDay(orderedOn, true)}</strong></div>
-      ${arrivalOn ? `<div>Arrivée souhaitée : <strong>${fmtDay(arrivalOn, true)}</strong></div>` : ''}
     </div>
   </div>
   <table>
@@ -72,22 +72,22 @@ function poHtml(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalO
 }
 
 // `win` : fenêtre ouverte au clic (avant tout appel réseau), sinon le navigateur la bloque.
-export function printPO(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null, win?: Window | null, opts: PoOptions = {}) {
+export function printPO(lines: PoLine[], brandLabel: string, orderedOn: string, win?: Window | null, opts: PoOptions = {}) {
   const w = win ?? window.open('', '_blank', 'width=900,height=700')
   if (!w) return
   w.document.open()
-  w.document.write(poHtml(lines, brandLabel, orderedOn, arrivalOn, opts))
+  w.document.write(poHtml(lines, brandLabel, orderedOn, opts))
   w.document.close()
   w.focus()
   setTimeout(() => { w.print() }, 500)
 }
 
 // Aperçu sans impression automatique (brouillon) : Cmd+P depuis la fenêtre pour l'enregistrer.
-export function previewPO(lines: PoLine[], brandLabel: string, orderedOn: string, arrivalOn: string | null, opts: PoOptions = {}) {
+export function previewPO(lines: PoLine[], brandLabel: string, orderedOn: string, opts: PoOptions = {}) {
   const w = window.open('', '_blank', 'width=900,height=700')
   if (!w) return
   w.document.open()
-  w.document.write(poHtml(lines, brandLabel, orderedOn, arrivalOn, opts))
+  w.document.write(poHtml(lines, brandLabel, orderedOn, opts))
   w.document.close()
   w.focus()
 }
@@ -109,7 +109,7 @@ export function poCSV(lines: PoLine[], brand: string, day: string) {
     lines.map((l) => [l.title, l.variantTitle ?? '', l.sku ?? '', l.qty]))
 }
 
-export function supplierMessage(lines: PoLine[], brandLabel: string, orderedOn: string, prodDoneOn: string): string {
+export function supplierMessage(lines: PoLine[], brandLabel: string, orderedOn: string): string {
   const total = lines.reduce((s, l) => s + l.qty, 0)
   return [
     'Bonjour,',
@@ -120,7 +120,7 @@ export function supplierMessage(lines: PoLine[], brandLabel: string, orderedOn: 
     '',
     `Total : ${total.toLocaleString('fr-FR')} pièces.`,
     '',
-    `Merci de nous confirmer la commande et la date de fin de production (nous comptons sur le ${fmtDay(prodDoneOn, true)}).`,
+    'Merci de nous confirmer la commande et la date de fin de production.',
     '',
     'Bonne journée,',
   ].join('\n')
