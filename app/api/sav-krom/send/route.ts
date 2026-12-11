@@ -2,14 +2,15 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { sendValidatedReply, markThreadProcessed, logKromAction } from '@/lib/sav-krom/orchestrator'
-import { savGuard } from '@/lib/sav/auth'
+import { savAuth } from '@/lib/sav/auth'
+import { sentMetrics } from '@/lib/sav/generations'
 import { gmailErrorPayload } from '@/lib/sav-krom/gmailAuth'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
-  const denied = await savGuard(req, 'krom', 'write')
-  if (denied) return denied
+  const auth = await savAuth(req, 'krom', 'write')
+  if (auth instanceof NextResponse) return auth
   let body: {
     thread_id:         string
     to_email:          string
@@ -19,6 +20,7 @@ export async function POST(req: NextRequest) {
     category?:         string
     confidence?:       number
     time_to_action_ms?: number
+    generation_id?:    string | null   // génération affichée au moment de l'envoi
   }
 
   try { body = await req.json() }
@@ -31,12 +33,18 @@ export async function POST(req: NextRequest) {
 
   try {
     await sendValidatedReply(thread_id, to_email, subject ?? '(sans objet)', reply_body)
+    // Ampleur de modification calculée ici, par rapport à la génération affichée.
+    const m = await sentMetrics('krom', thread_id, body.generation_id, reply_body, auth.name)
     const [warning] = await Promise.all([
       markThreadProcessed(thread_id, 'sent'),
       logKromAction({
         thread_id,
         action:            'sent',
-        was_modified:      body.was_modified ?? null,
+        was_modified:      m.was_modified,
+        modification_ratio: m.modification_ratio,
+        generation_id:     m.generation_id,
+        final_text:        reply_body,
+        user_email:        auth.email || null,
         category:          body.category ?? null,
         confidence:        body.confidence ?? null,
         time_to_action_ms: body.time_to_action_ms ?? null,

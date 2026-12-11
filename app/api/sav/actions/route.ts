@@ -99,7 +99,7 @@ export async function GET(req: NextRequest) {
   // PostgREST plafonne à 1000 lignes/requête. Avec les battements (1 / 2 min /
   // agent), 7j ou 30j dépassent largement 1000 → on pagine pour tout récupérer.
   const brand = savBrandFromRequest(req)
-  const COLS  = 'action,was_modified,modification_ratio,category,confidence,time_to_action_ms,created_at,user_email'
+  const COLS  = 'action,was_modified,modification_ratio,category,confidence,time_to_action_ms,created_at,user_email,generation_id'
   const PAGE  = 1000
   const MAX   = 100_000  // garde-fou
   const acc: Record<string, unknown>[] = []
@@ -129,6 +129,7 @@ export async function GET(req: NextRequest) {
     time_to_action_ms: number | null
     created_at: string
     user_email: string | null
+    generation_id: string | null
   }[]
 
   // Email de l'agent pour une ligne : user_email (nouveau). Pour les vieilles
@@ -335,14 +336,18 @@ export async function GET(req: NextRequest) {
     ? Math.round(timed.reduce((s, r) => s + (r.time_to_action_ms ?? 0), 0) / timed.length)
     : null
 
-  // Modification rate: % of sent tickets where the agent modified Claude's draft
-  const modification_rate = sent.length > 0
-    ? Math.round((sent.filter(r => r.was_modified === true).length / sent.length) * 100)
+  // Taux de modification : UNIQUEMENT sur les envois rattachés à une génération
+  // enregistrée (étape 2). Les anciennes lignes (comparées au 1er brouillon ou à
+  // une référence vide) et les réponses écrites de zéro sont ignorées.
+  const measuredSent = sent.filter(r => r.generation_id && r.was_modified !== null)
+  const modification_rate = measuredSent.length > 0
+    ? Math.round((measuredSent.filter(r => r.was_modified === true).length / measuredSent.length) * 100)
     : null
+  const sent_without_generation = sent.length - measuredSent.length
 
   // Degré de modification (ampleur réelle) : moyenne + répartition retouche/modéré/
-  // réécriture. Sur les envois qui ont une mesure (capturée depuis le correctif).
-  const ratios = sent.map(r => r.modification_ratio).filter((v): v is number => typeof v === 'number')
+  // réécriture, sur les mêmes envois mesurés.
+  const ratios = measuredSent.map(r => r.modification_ratio).filter((v): v is number => typeof v === 'number')
   const avg_modification_ratio = ratios.length > 0
     ? Math.round((ratios.reduce((a, b) => a + b, 0) / ratios.length) * 100)
     : null
@@ -375,7 +380,7 @@ export async function GET(req: NextRequest) {
     by_category[cat].total++
     if (r.action === 'sent') {
       by_category[cat].sent++
-      if (typeof r.modification_ratio === 'number') by_category[cat].mod_ratios.push(r.modification_ratio)
+      if (r.generation_id && typeof r.modification_ratio === 'number') by_category[cat].mod_ratios.push(r.modification_ratio)
     }
     if (r.action === 'escalated') by_category[cat].escalated++
   }
@@ -385,6 +390,29 @@ export async function GET(req: NextRequest) {
       ? Math.round((c.mod_ratios.reduce((a, b) => a + b, 0) / c.mod_ratios.length) * 100)
       : null
     delete (c as { mod_ratios?: number[] }).mod_ratios
+  }
+
+  // Ventilation par cas (case_id de la génération ; rempli à partir de l'étape 3,
+  // « non_identifie » avant). Envois mesurés uniquement.
+  const genIds = [...new Set(measuredSent.map(r => r.generation_id!))]
+  const caseOf = new Map<string, string | null>()
+  for (let i = 0; i < genIds.length; i += 200) {
+    const { data } = await sb.from('sav_generations').select('id, case_id').in('id', genIds.slice(i, i + 200))
+    for (const g of (data ?? []) as { id: string; case_id: string | null }[]) caseOf.set(g.id, g.case_id)
+  }
+  const by_case: Record<string, { sent: number; modified: number; modification_rate: number | null; avg_modification_ratio: number | null }> = {}
+  const caseRatios: Record<string, number[]> = {}
+  for (const r of measuredSent) {
+    const k = caseOf.get(r.generation_id!) ?? 'non_identifie'
+    by_case[k] ??= { sent: 0, modified: 0, modification_rate: null, avg_modification_ratio: null }
+    by_case[k].sent++
+    if (r.was_modified) by_case[k].modified++
+    if (typeof r.modification_ratio === 'number') (caseRatios[k] ??= []).push(r.modification_ratio)
+  }
+  for (const [k, c] of Object.entries(by_case)) {
+    c.modification_rate = Math.round((c.modified / c.sent) * 100)
+    const rs = caseRatios[k] ?? []
+    c.avg_modification_ratio = rs.length ? Math.round((rs.reduce((a, b) => a + b, 0) / rs.length) * 100) : null
   }
 
   return NextResponse.json({
@@ -400,8 +428,11 @@ export async function GET(req: NextRequest) {
       tickets_afternoon,
       avg_time_ms,
       modification_rate,
+      modification_measured: measuredSent.length,
+      sent_without_generation,
       avg_modification_ratio,
       modification_breakdown,
+      by_case,
       sessions_count,
       visits_per_day,
       avg_session_ms,

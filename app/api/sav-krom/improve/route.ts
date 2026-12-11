@@ -4,16 +4,19 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import Anthropic from '@anthropic-ai/sdk'
-import { savGuard } from '@/lib/sav/auth'
+import { savAuth } from '@/lib/sav/auth'
+import { recordGeneration, usageOf } from '@/lib/sav/generations'
 
 export const dynamic = 'force-dynamic'
 
 const client = new Anthropic()
+const MODEL = 'claude-sonnet-4-6'
 
 export async function POST(req: NextRequest) {
-  const denied = await savGuard(req, 'krom', 'read')
-  if (denied) return denied
-  let body: { current_draft: string }
+  const auth = await savAuth(req, 'krom', 'read')
+  if (auth instanceof NextResponse) return auth
+  // ticket_ref + parent_generation_id : pour tracer l'amélioration (facultatifs).
+  let body: { current_draft: string; ticket_ref?: string | number; parent_generation_id?: string }
 
   try { body = await req.json() }
   catch { return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 }) }
@@ -36,13 +39,19 @@ Réponds UNIQUEMENT avec la réponse améliorée, sans explication, sans markdow
 
   try {
     const msg = await client.messages.create({
-      model:      'claude-sonnet-4-6',
+      model:      MODEL,
       max_tokens: 1500,
       messages:   [{ role: 'user', content: prompt }],
     })
 
     const improved = (msg.content[0] as { type: string; text: string }).text.trim()
-    return NextResponse.json({ body: improved })
+    const ref = body.ticket_ref != null ? String(body.ticket_ref).trim() : ''
+    const generation_id = ref ? await recordGeneration({
+      brand: 'krom', ticketRef: ref, kind: 'improve', parent_id: body.parent_generation_id ?? null,
+      trace: { model: MODEL, input: { current_draft }, ...usageOf(msg) },
+      draft: improved, user_email: auth.email,
+    }) : null
+    return NextResponse.json({ body: improved, generation_id })
   } catch (err) {
     console.error('[SAV-Krom] improve error:', err)
     return NextResponse.json(

@@ -68,29 +68,6 @@ function savBrandLabel(): string {
   return savBrand() === 'bowa' ? 'Bowa' : 'Mōom Paris'
 }
 
-// Degré de modification entre le brouillon IA et le texte envoyé (0 = identique,
-// 1 = entièrement réécrit). Levenshtein normalisé, borné en longueur pour rester
-// rapide. Sert à distinguer « une retouche » d'une « réécriture complète ».
-function modificationRatio(aiDraft: string, sent: string): number {
-  const a = (aiDraft || '').trim(), b = (sent || '').trim()
-  if (a === b) return 0
-  if (!a || !b) return 1
-  const CAP = 4000
-  const x = a.length > CAP ? a.slice(0, CAP) : a
-  const y = b.length > CAP ? b.slice(0, CAP) : b
-  const n = y.length
-  let prev = Array.from({ length: n + 1 }, (_, j) => j)
-  for (let i = 1; i <= x.length; i++) {
-    const cur = [i]
-    for (let j = 1; j <= n; j++) {
-      const cost = x[i - 1] === y[j - 1] ? 0 : 1
-      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
-    }
-    prev = cur
-  }
-  return Math.min(1, prev[n] / Math.max(x.length, y.length))
-}
-
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type TicketCategory =
@@ -163,6 +140,8 @@ interface ProcessedTicket extends RawTicket {
   phishing_signals?: string[]
   needs_decision?:   boolean
   decision_options?: DecisionOption[]
+  generation_id?:    string | null   // génération enregistrée (sav_generations)
+  reused?:           boolean         // brouillon rechargé, pas régénéré
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -1073,9 +1052,13 @@ interface AttachmentState {
   token:    string
 }
 
-function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSent, onArchive, onStartAnswer }: {
+function ReplyPanel({ ticket, draft, solved, generationId, onGenerationChange, onDraftChange, onSolvedChange, onSent, onArchive, onStartAnswer }: {
   ticket: ProcessedTicket
   draft: string; solved: boolean
+  // Génération dont le brouillon est affiché : envoyée avec la réponse pour que le
+  // serveur mesure la modification par rapport à CE brouillon (étape 2).
+  generationId: string | null
+  onGenerationChange: (id: string | null) => void
   onDraftChange: (v: string) => void
   onSolvedChange: (v: boolean) => void
   onSent: (action: ReplyAction, wasModified?: boolean) => void
@@ -1089,6 +1072,7 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
   const [customDecision, setCustomDecision] = useState('')
   const [improving, setImproving]         = useState(false)
   const [previousDraft, setPreviousDraft] = useState<string | null>(null)
+  const [previousGenId, setPreviousGenId] = useState<string | null>(null)
   const [error, setError]                 = useState<string | null>(null)
   const [attachments, setAttachments]     = useState<AttachmentState[]>([])
   const [uploading, setUploading]         = useState(false)
@@ -1171,9 +1155,9 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
           instruction:    instruction.trim() || undefined,
         }),
       })
-      const d = await savJson<{ body?: string; solved?: boolean; error?: string }>(res, 'La régénération')
+      const d = await savJson<{ body?: string; solved?: boolean; generation_id?: string | null; error?: string }>(res, 'La régénération')
       if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
-      if (d.body) onDraftChange(d.body)
+      if (d.body) { setPreviousGenId(generationId); onDraftChange(d.body); onGenerationChange(d.generation_id ?? null) }
       if (d.solved !== undefined) onSolvedChange(d.solved)
       setInstruction('')
     } catch (e) {
@@ -1187,12 +1171,11 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
     try {
       const uploads = attachments.map(a => a.token)
       const wasModified = draft.trim() !== ticket.draft_reply.trim()
-      const modRatio = modificationRatio(ticket.draft_reply, draft)
       const res = await savFetch('/api/sav/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // was_modified est transmis pour que le LOG serveur (attribution fiable) l'enregistre.
-        body: JSON.stringify({ ticket_id: ticket.ticket_id, reply_body: draft, solved, action, category: ticket.category, uploads, was_modified: wasModified, modification_ratio: modRatio, time_to_action_ms: Math.max(0, Date.now() - openedAtRef.current) }),
+        // Le serveur mesure la modification par rapport au brouillon de generation_id.
+        body: JSON.stringify({ ticket_id: ticket.ticket_id, reply_body: draft, solved, action, category: ticket.category, uploads, generation_id: generationId, time_to_action_ms: Math.max(0, Date.now() - openedAtRef.current) }),
       })
       if (!res.ok) { const d = await savJson<{ error?: string }>(res, 'L\'envoi'); throw new Error(d.error ?? `HTTP ${res.status}`) }
       await reportSavWarning(res)
@@ -1237,9 +1220,9 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
           requester_id:   ticket.requester_id ?? 0,
         }),
       })
-      const d = await savJson<{ body?: string; solved?: boolean; error?: string }>(res, 'La décision')
+      const d = await savJson<{ body?: string; solved?: boolean; generation_id?: string | null; error?: string }>(res, 'La décision')
       if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
-      if (d.body) onDraftChange(d.body)
+      if (d.body) { onDraftChange(d.body); onGenerationChange(d.generation_id ?? null) }
       if (d.solved !== undefined) onSolvedChange(d.solved)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
@@ -1250,15 +1233,16 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
     if (!draft.trim()) return
     setImproving(true); setError(null)
     setPreviousDraft(draft)
+    setPreviousGenId(generationId)
     try {
       const res = await savFetch('/api/sav/improve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ current_draft: draft }),
+        body: JSON.stringify({ current_draft: draft, ticket_ref: ticket.ticket_id, parent_generation_id: generationId }),
       })
-      const d = await savJson<{ body?: string; error?: string }>(res, 'L’amélioration')
+      const d = await savJson<{ body?: string; generation_id?: string | null; error?: string }>(res, 'L’amélioration')
       if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
-      if (d.body) onDraftChange(d.body)
+      if (d.body) { onDraftChange(d.body); onGenerationChange(d.generation_id ?? null) }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
       setPreviousDraft(null)
@@ -1268,6 +1252,7 @@ function ReplyPanel({ ticket, draft, solved, onDraftChange, onSolvedChange, onSe
   function undoImprove() {
     if (previousDraft !== null) {
       onDraftChange(previousDraft)
+      onGenerationChange(previousGenId)
       setPreviousDraft(null)
     }
   }
@@ -2355,6 +2340,7 @@ export default function SavPage() {
   const [listLoading, setListLoading]       = useState(true)
   const [doneStatuses, setDoneStatuses]     = useState<Record<number, { action: 'sent' | 'escalated' | 'archived'; doneAt: string }>>({})
   const [drafts, setDrafts]                 = useState<Record<number, string>>({})
+  const [genIds, setGenIds]                 = useState<Record<number, string | null>>({})
   const [solvedMap, setSolvedMap]           = useState<Record<number, boolean>>({})
   const [tab, setTab]                       = useUrlState<'pending' | 'done' | 'qualite'>('tab', 'pending')
   const [showRules, setShowRules]           = useState(false)
@@ -2509,6 +2495,7 @@ export default function SavPage() {
       }
       setProcessedCache(prev => ({ ...prev, [raw.ticket_id]: ticket }))
       setDrafts(prev => { if (raw.ticket_id in prev) return prev; return { ...prev, [raw.ticket_id]: ticket.draft_reply } })
+      setGenIds(prev => { if (raw.ticket_id in prev) return prev; return { ...prev, [raw.ticket_id]: ticket.generation_id ?? null } })
       setSolvedMap(prev => { if (raw.ticket_id in prev) return prev; return { ...prev, [raw.ticket_id]: ticket.solved } })
     } catch (err) {
       console.error('[SAV] processTicket error:', err)
@@ -3310,6 +3297,8 @@ export default function SavPage() {
                   ticket={selectedProcessed}
                   draft={drafts[selectedProcessed.ticket_id] ?? ''}
                   solved={solvedMap[selectedProcessed.ticket_id] ?? false}
+                  generationId={genIds[selectedProcessed.ticket_id] ?? null}
+                  onGenerationChange={id => setGenIds(prev => ({ ...prev, [selectedProcessed.ticket_id]: id }))}
                   onDraftChange={v => setDrafts(prev => ({ ...prev, [selectedProcessed.ticket_id]: v }))}
                   onSolvedChange={v => setSolvedMap(prev => ({ ...prev, [selectedProcessed.ticket_id]: v }))}
                   onSent={handleSent}

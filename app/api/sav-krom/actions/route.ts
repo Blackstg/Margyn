@@ -57,6 +57,7 @@ export async function GET(req: NextRequest) {
   const rows = (data ?? []) as {
     action: string
     was_modified: boolean | null
+    generation_id?: string | null
     category: string | null
     confidence: number | null
     time_to_action_ms: number | null
@@ -77,7 +78,8 @@ export async function GET(req: NextRequest) {
   const escalated = rows.filter(r => r.action === 'escalated')
   const archived  = rows.filter(r => r.action === 'archived')
 
-  const withModified   = sent.filter(r => r.was_modified !== null)
+  // Mesuré uniquement sur les envois rattachés à une génération enregistrée (étape 2).
+  const withModified   = sent.filter(r => r.generation_id && r.was_modified !== null)
   const unmodified     = withModified.filter(r => r.was_modified === false)
   const pct_unmodified = withModified.length > 0
     ? Math.round((unmodified.length / withModified.length) * 100)
@@ -88,7 +90,7 @@ export async function GET(req: NextRequest) {
     ? Math.round(timed.reduce((s, r) => s + (r.time_to_action_ms ?? 0), 0) / timed.length)
     : null
 
-  const highConf       = sent.filter(r => (r.confidence ?? 0) >= 0.85 && r.was_modified === false)
+  const highConf       = withModified.filter(r => (r.confidence ?? 0) >= 0.85 && r.was_modified === false)
   const full_auto_score = sent.length > 0
     ? Math.round((highConf.length / rows.length) * 100)
     : null

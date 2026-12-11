@@ -8,6 +8,8 @@ import { createAdminClient } from '@/lib/supabase'
 import { getOrderContext } from '@/lib/sav/shopify'
 import { orderPromptBlock } from '@/lib/sav/orderPrompt'
 import { shipmentLines } from '@/lib/sav/tracking'
+import { recordGeneration, reusableGeneration, lastClientAt } from '@/lib/sav/generations'
+import type { KromClassification } from './classifier'
 
 // Commande Shopify Krom du client (n° cité dans le dernier message / le sujet,
 // sinon e-mail de l'expéditeur) + suivi Steero, mis en forme pour le prompt.
@@ -52,6 +54,8 @@ export interface ProcessedThread {
   messages:           GmailMessage[]
   needs_decision?:    boolean
   decision_options?:  KromDecisionOption[]
+  generation_id?:     string | null   // génération affichée (traçabilité, étape 2)
+  reused?:            boolean         // brouillon rechargé depuis sav_generations
 }
 
 // ─── Processed threads tracking ──────────────────────────────────────────────
@@ -128,9 +132,11 @@ export async function processOneThread(
   senderName:  string,
   receivedAt:  string,
   messageCount: number,
+  opts: { regenerate?: boolean; userEmail?: string | null } = {},
 ): Promise<ProcessedThread> {
   // Fetch full thread messages for context
-  const messages = await getThreadMessages(threadId).catch(() => [])
+  let threadOk = true
+  const messages = await getThreadMessages(threadId).catch(() => { threadOk = false; return [] as GmailMessage[] })
   console.log(`[SAV-Krom] processOneThread ${threadId} — ${messages.length} message(s)`)
 
   // Last client message body for classification
@@ -139,12 +145,53 @@ export async function processOneThread(
     return clientMsgs[clientMsgs.length - 1]?.body ?? body
   })()
 
+  // Génération déjà faite depuis le dernier message du client → on la recharge
+  // (sauf « Régénérer » explicite, ou fil Gmail indisponible).
+  const reuse = !opts.regenerate && threadOk
+    ? await reusableGeneration('krom', threadId, lastClientAt(messages))
+    : null
+
   // Classify first
-  const classification = await classifyEmail(subject, lastClientBody)
+  const classification: KromClassification = reuse
+    ? (reuse.classification as unknown as KromClassification)
+    : await classifyEmail(subject, lastClientBody)
+  const clsRecord = {
+    category: classification.category, action: classification.action,
+    confidence: classification.confidence, reason: classification.reason,
+    needs_decision: classification.needs_decision ?? false, decision_options: classification.decision_options ?? [],
+  }
+
+  if (reuse && reuse.latest.draft.trim()) {
+    console.log(`[SAV-Krom] processOneThread ${threadId} — brouillon rechargé (${reuse.latest.kind})`)
+    return {
+      thread_id:          threadId,
+      subject,
+      sender_email:       senderEmail,
+      sender_name:        senderName,
+      body,
+      received_at:        receivedAt,
+      message_count:      messageCount,
+      category:           classification.category,
+      action:             classification.action,
+      confidence:         classification.confidence,
+      reason:             classification.reason,
+      draft_reply:        reuse.latest.draft,
+      solved:             reuse.latest.solved ?? false,
+      situation_detectee: reuse.latest.situation_detectee ?? '',
+      messages,
+      generation_id:      reuse.latest.id,
+      reused:             true,
+    }
+  }
 
   // If a human decision is required, skip reply generation — the UI will show decision buttons
   if (classification.needs_decision) {
     console.log(`[SAV-Krom] processOneThread ${threadId} — needs_decision: affichage des boutons de décision`)
+    const generationId = reuse ? reuse.latest.id : await recordGeneration({
+      brand: 'krom', ticketRef: threadId, kind: opts.regenerate ? 'regenerate' : 'initial', status: 'blocked',
+      blocked_question: 'Décision humaine requise avant de rédiger',
+      classification: clsRecord, user_email: opts.userEmail ?? null,
+    })
     return {
       thread_id:         threadId,
       subject,
@@ -163,12 +210,19 @@ export async function processOneThread(
       messages,
       needs_decision:    true,
       decision_options:  classification.decision_options ?? [],
+      generation_id:     generationId,
+      reused:            !!reuse,
     }
   }
 
   // Generate reply draft (avec la commande Shopify Krom)
   const orderBlock = await kromOrderBlock(senderEmail, lastClientBody, subject)
   const finalReply = await generateReply(subject, body, classification.category, senderEmail, messages, undefined, orderBlock)
+  const generationId = await recordGeneration({
+    brand: 'krom', ticketRef: threadId, kind: opts.regenerate ? 'regenerate' : 'initial', trace: finalReply.trace,
+    draft: finalReply.body, solved: finalReply.solved, situation_detectee: finalReply.situation_detectee,
+    classification: clsRecord, user_email: opts.userEmail ?? null,
+  })
 
   return {
     thread_id:          threadId,
@@ -186,6 +240,7 @@ export async function processOneThread(
     solved:             finalReply.solved,
     situation_detectee: finalReply.situation_detectee,
     messages,
+    generation_id:      generationId,
   }
 }
 
@@ -210,6 +265,10 @@ export async function logKromAction(payload: {
   category?:         string | null
   confidence?:       number | null
   time_to_action_ms?: number | null
+  generation_id?:    string | null
+  final_text?:       string | null
+  modification_ratio?: number | null
+  user_email?:       string | null
 }): Promise<void> {
   try {
     const sb = createAdminClient()

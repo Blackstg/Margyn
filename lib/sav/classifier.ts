@@ -14,8 +14,11 @@ import { lastClientMessage } from './thread'
 import { orderPromptBlock } from './orderPrompt'
 import { shipmentLines } from './tracking'
 import { normalizeClassification } from './parse'
+import { usageOf } from './generations'
+import type { GenerationTrace } from './generations'
 
 const client = new Anthropic()
+const MODEL_REPLY = 'claude-sonnet-4-6'
 
 // Parse JSON même quand le modèle emballe sa réponse dans des fences markdown
 // (```json … ```). Haiku le fait plus souvent que Sonnet → sinon JSON.parse plante.
@@ -103,6 +106,7 @@ export interface ReplyResult {
   situation_detectee: string   // ce que Claude a compris du dernier message client
   body:               string
   solved:             boolean  // true if the reply closes the ticket
+  trace?:             GenerationTrace  // ce que le modèle a reçu (traçabilité, étape 2)
 }
 
 // ─── Phishing detection ───────────────────────────────────────────────────────
@@ -467,13 +471,31 @@ Réponds UNIQUEMENT avec un objet JSON valide (sans markdown, sans backticks) :
 }`
 
   const msg = await client.messages.create({
-    model:      'claude-sonnet-4-6',
+    model:      MODEL_REPLY,
     max_tokens: 1500,
     messages:   [{ role: 'user', content: prompt }],
   })
 
   const text = (msg.content[0] as { type: string; text: string }).text.trim()
   const result = parseJsonSafe<ReplyResult>(text)
-  console.log(`[SAV] generateReply — situation_detectee: "${result.situation_detectee}"`)
-  return result
+  // Pas de contenu client dans les logs (la situation détectée en est un résumé).
+  console.log(`[SAV] generateReply ${brand} — brouillon généré (${result.body?.length ?? 0} car.)`)
+  const trace: GenerationTrace = {
+    model: MODEL_REPLY,
+    input: {
+      subject,
+      category,
+      last_message:        lastClientMsg,
+      history:             priorHistory,
+      order_number:        order?.order_number ?? null,
+      order_block:         orderContext,
+      previous_ticket_ids: referencedIds,
+      example_ticket_ids:  similarExamples.map(ex => ex.ticket_id),
+      rules,
+      catalog:             catalogBlock || null,
+      instruction:         decision ?? null,
+    },
+    ...usageOf(msg),
+  }
+  return { situation_detectee: result.situation_detectee, body: result.body, solved: result.solved, trace }
 }

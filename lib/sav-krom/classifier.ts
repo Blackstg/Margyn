@@ -4,8 +4,11 @@ import Anthropic from '@anthropic-ai/sdk'
 import { createAdminClient } from '@/lib/supabase'
 import type { GmailMessage } from './gmail'
 import { normalizeClassification } from '@/lib/sav/parse'
+import { usageOf } from '@/lib/sav/generations'
+import type { GenerationTrace } from '@/lib/sav/generations'
 
 const client = new Anthropic()
+const MODEL_REPLY = 'claude-sonnet-4-6'
 
 function parseJsonSafe<T>(raw: string): T {
   // Strip markdown code fences the model sometimes adds despite instructions
@@ -61,6 +64,7 @@ export interface KromReplyResult {
   situation_detectee: string
   body:               string
   solved:             boolean
+  trace?:             GenerationTrace  // ce que le modèle a reçu (traçabilité, étape 2)
 }
 
 // ─── Category descriptions ────────────────────────────────────────────────────
@@ -233,13 +237,28 @@ Réponds UNIQUEMENT avec un objet JSON valide (sans markdown, sans backticks) :
 }`
 
   const msg = await client.messages.create({
-    model:      'claude-sonnet-4-6',
+    model:      MODEL_REPLY,
     max_tokens: 1500,
     messages:   [{ role: 'user', content: prompt }],
   })
 
   const text = (msg.content[0] as { type: string; text: string }).text.trim()
   const result = parseJsonSafe<KromReplyResult>(text)
-  console.log(`[SAV-Krom] generateReply — situation: "${result.situation_detectee}"`)
-  return result
+  // Pas de contenu client dans les logs (la situation détectée en est un résumé).
+  console.log(`[SAV-Krom] generateReply — brouillon généré (${result.body?.length ?? 0} car.)`)
+  const trace: GenerationTrace = {
+    model: MODEL_REPLY,
+    input: {
+      subject,
+      category,
+      last_message: lastClientMsg,
+      history:      isZipchat ? null : priorHistory,
+      zipchat:      isZipchat ? body.slice(0, 1200) : null,
+      order_block:  orderBlock ?? null,
+      rules,
+      instruction:  decision ?? null,
+    },
+    ...usageOf(msg),
+  }
+  return { situation_detectee: result.situation_detectee, body: result.body, solved: result.solved, trace }
 }

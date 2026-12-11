@@ -12,6 +12,8 @@ import { lastClientMessage, followUpTicketId } from './thread'
 import type { TicketCategory, ReplyAction, DecisionOption } from './classifier'
 import type { MoomOrder } from './shopify'
 import { createAdminClient } from '@/lib/supabase'
+import { recordGeneration, reusableGeneration, lastClientAt } from './generations'
+import type { ClassificationResult } from './classifier'
 
 // ─── Raw ticket (fast list, no AI) ───────────────────────────────────────────
 
@@ -119,6 +121,8 @@ export interface ProcessedTicket {
   phishing_signals?: string[]
   needs_decision?:   boolean
   decision_options?: DecisionOption[]
+  generation_id?:    string | null   // génération affichée (traçabilité, étape 2)
+  reused?:           boolean         // brouillon rechargé depuis sav_generations (pas d'appel au modèle)
 }
 
 // ─── Sage-femme detection ─────────────────────────────────────────────────────
@@ -270,6 +274,7 @@ export async function processOneTicket(
   requesterId: number,
   ticketStatus: 'new' | 'open' | 'pending' = 'open',
   brand: SavBrand = 'moom',
+  userEmail: string | null = null,
 ): Promise<ProcessedTicket> {
   // 1) Email du demandeur + fil complet AVANT de classifier : la classification
   //    porte sur le DERNIER message du client (ticket.description = le premier).
@@ -293,10 +298,7 @@ export async function processOneTicket(
   const prevId = followUpTicketId(subject, description, lastMsg)
   const prevContext = prevId ? await fetchTicketContext(prevId, brand).catch(() => null) : null
 
-  // 3) Classification sur le dernier message (+ contexte du ticket précédent).
-  const cls = await classifyTicket(subject, lastMsg, brand, prevContext)
-
-  // ─── Phishing fast-path ───────────────────────────────────────────────────
+  // ─── Phishing fast-path (avant tout appel au modèle) ──────────────────────
   const phishing = detectPhishing(email, subject, `${description}\n${lastMsg}`)
   if (phishing) {
     console.warn(`[SAV] Phishing détecté ticket #${ticketId} — signaux:`, phishing.signals)
@@ -331,6 +333,19 @@ export async function processOneTicket(
 
   const order: MoomOrder | null =
     shopifyOrder.status === 'fulfilled' ? shopifyOrder.value : null
+
+  // 3) Génération déjà faite depuis le dernier message du client → on la recharge
+  //    au lieu de rappeler le modèle (fil indisponible → pas de réutilisation).
+  const reuse = comments ? await reusableGeneration(brand, ticketId, lastClientAt(comments)) : null
+
+  // 4) Classification sur le dernier message (+ contexte du ticket précédent).
+  const cls: ClassificationResult = reuse
+    ? (reuse.classification as unknown as ClassificationResult)
+    : await classifyTicket(subject, lastMsg, brand, prevContext)
+  const classification = {
+    category: cls.category, action: cls.action, confidence: cls.confidence, reason: cls.reason,
+    needs_decision: cls.needs_decision ?? false, decision_options: cls.decision_options ?? [],
+  }
 
   // ─── Pending tickets ──────────────────────────────────────────────────────
   // "Pending" means waiting for the client to reply — no action needed from
@@ -372,8 +387,38 @@ export async function processOneTicket(
 
   // If the ticket requires a human decision, skip reply generation entirely.
   // The UI will show decision buttons; the reply is generated after the human chooses.
+  // Brouillon déjà produit (process, decide, regenerate…) depuis le dernier message.
+  if (reuse && reuse.latest.draft.trim()) {
+    console.log(`[SAV] processOneTicket #${ticketId} — brouillon rechargé (${reuse.latest.kind})`)
+    return {
+      ticket_id:          ticketId,
+      subject,
+      description,
+      created_at:         createdAt,
+      status:             ticketStatus,
+      requester_id:       requesterId,
+      customer_email:     email,
+      category:           cls.category,
+      action:             cls.action,
+      confidence:         cls.confidence,
+      reason:             cls.reason,
+      order,
+      draft_reply:        reuse.latest.draft,
+      solved:             reuse.latest.solved ?? false,
+      situation_detectee: reuse.latest.situation_detectee ?? undefined,
+      generation_id:      reuse.latest.id,
+      reused:             true,
+      ...(partnershipEmailSent !== undefined && { partnership_email_sent: partnershipEmailSent }),
+    }
+  }
+
   if (cls.needs_decision) {
     console.log(`[SAV] processOneTicket #${ticketId} — needs_decision: affichage des boutons de décision`)
+    const generationId = reuse ? reuse.latest.id : await recordGeneration({
+      brand, ticketRef: ticketId, kind: 'initial', status: 'blocked',
+      blocked_question: 'Décision humaine requise avant de rédiger',
+      classification, user_email: userEmail,
+    })
     return {
       ticket_id:       ticketId,
       subject,
@@ -391,12 +436,19 @@ export async function processOneTicket(
       solved:          false,
       needs_decision:  true,
       decision_options: cls.decision_options ?? [],
+      generation_id:   generationId,
+      reused:          !!reuse,
       ...(partnershipEmailSent !== undefined && { partnership_email_sent: partnershipEmailSent }),
     }
   }
 
   // Generate reply draft
   const reply = await generateReply(subject, description, cls.category, order, email, comments, undefined, brand)
+  const generationId = await recordGeneration({
+    brand, ticketRef: ticketId, kind: 'initial', trace: reply.trace,
+    draft: reply.body, solved: reply.solved, situation_detectee: reply.situation_detectee,
+    classification, user_email: userEmail,
+  })
 
   return {
     ticket_id:      ticketId,
@@ -414,6 +466,7 @@ export async function processOneTicket(
     draft_reply:        reply.body,
     solved:             reply.solved,
     situation_detectee: reply.situation_detectee,
+    generation_id:      generationId,
     ...(partnershipEmailSent !== undefined && { partnership_email_sent: partnershipEmailSent }),
   }
 }

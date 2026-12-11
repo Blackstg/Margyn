@@ -12,6 +12,7 @@ import { getBonRetourToken } from '@/lib/sav/bon-retour'
 import { savBrandFromRequest } from '@/lib/sav/brand'
 import { personalizeReply } from '@/lib/sav/signature'
 import { savGuard } from '@/lib/sav/auth'
+import { sentMetrics } from '@/lib/sav/generations'
 
 export const dynamic = 'force-dynamic'
 
@@ -42,6 +43,7 @@ export async function POST(req: NextRequest) {
     action:     ReplyAction
     category?:  string
     uploads?:   string[]
+    generation_id?: string | null   // génération affichée au moment de l'envoi
   }
 
   try {
@@ -126,15 +128,23 @@ export async function POST(req: NextRequest) {
     // navigateur loguait via /api/sav/actions → des envois n'étaient pas comptés
     // (ex. tickets Moom de Lary invisibles). Ici, chaque envoi est attribué à
     // l'agent authentifié, quoi qu'il arrive côté client.
+    // Ampleur de modification calculée ICI, par rapport au brouillon de la
+    // génération affichée (étape 2) — plus de valeur envoyée par la page.
+    // Sans génération (réponse écrite de zéro) : null, ce n'est pas une modification.
     try {
       const savAction = action === 'escalate' ? 'escalated' : 'sent'
+      const m = savAction === 'sent'
+        ? await sentMetrics(brand, ticket_id, body.generation_id, reply_body, agent)
+        : { generation_id: null, was_modified: null, modification_ratio: null }
       await createAdminClient().from('sav_actions').insert({
         brand,
         ticket_id,
         action:            savAction,
         category:          category ?? null,
-        was_modified:      savAction === 'sent' ? ((body as { was_modified?: boolean }).was_modified ?? null) : null,
-        modification_ratio: savAction === 'sent' ? ((body as { modification_ratio?: number }).modification_ratio ?? null) : null,
+        was_modified:      m.was_modified,
+        modification_ratio: m.modification_ratio,
+        generation_id:     m.generation_id,
+        final_text:        savAction === 'sent' ? reply_body : null,   // texte envoyé, avant signature
         time_to_action_ms: (body as { time_to_action_ms?: number }).time_to_action_ms ?? null,
         user_email:        agentEmail || null,
       })

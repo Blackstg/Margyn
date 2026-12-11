@@ -8,13 +8,14 @@ import { savBrandFromRequest } from '@/lib/sav/brand'
 import type { TicketCategory } from '@/lib/sav/classifier'
 import type { MoomOrder } from '@/lib/sav/shopify'
 import { getTicketComments } from '@/lib/sav/zendesk'
-import { savGuard } from '@/lib/sav/auth'
+import { savAuth } from '@/lib/sav/auth'
+import { recordGeneration } from '@/lib/sav/generations'
 
 export const dynamic = 'force-dynamic'
 
 export async function POST(req: NextRequest) {
-  const denied = await savGuard(req, savBrandFromRequest(req), 'read')
-  if (denied) return denied
+  const auth = await savAuth(req, savBrandFromRequest(req), 'read')
+  if (auth instanceof NextResponse) return auth
   let body: {
     subject:        string
     description:    string
@@ -47,10 +48,16 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const brand = savBrandFromRequest(req)
     const result = await generateReply(
-      subject, description, category, order ?? null, customer_email, comments, decision_label, savBrandFromRequest(req)
+      subject, description, category, order ?? null, customer_email, comments, decision_label, brand
     )
-    return NextResponse.json({ body: result.body, solved: result.solved, situation_detectee: result.situation_detectee })
+    const generation_id = ticket_id ? await recordGeneration({
+      brand, ticketRef: ticket_id, kind: 'decide', trace: result.trace,
+      draft: result.body, solved: result.solved, situation_detectee: result.situation_detectee,
+      user_email: auth.email,
+    }) : null
+    return NextResponse.json({ body: result.body, solved: result.solved, situation_detectee: result.situation_detectee, generation_id })
   } catch (err) {
     console.error('[SAV] decide error:', err)
     return NextResponse.json(

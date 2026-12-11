@@ -71,6 +71,8 @@ interface ProcessedThread extends RawThread {
   messages:           GmailMessage[]
   needs_decision?:    boolean
   decision_options?:  DecisionOption[]
+  generation_id?:     string | null   // génération enregistrée (sav_generations)
+  reused?:            boolean
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -252,9 +254,13 @@ function ThreadRow({ raw, processed, selected, isProcessing, doneAction, onClick
 
 // ─── Right panel — reply panel ────────────────────────────────────────────────
 
-function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegenerate }: {
+function ReplyPanel({ thread, draft, generationId, onGenerationChange, onDraftChange, onSent, onArchive, onRegenerate }: {
   thread:         ProcessedThread
   draft:          string
+  // Génération dont le brouillon est affiché : envoyée avec la réponse pour que le
+  // serveur mesure la modification par rapport à CE brouillon (étape 2).
+  generationId:   string | null
+  onGenerationChange: (id: string | null) => void
   onDraftChange:  (v: string) => void
   onSent:         (wasModified: boolean) => void
   onArchive:      () => void
@@ -265,6 +271,7 @@ function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegener
   const [deciding, setDeciding]           = useState(false)
   const [improving, setImproving]         = useState(false)
   const [previousDraft, setPreviousDraft] = useState<string | null>(null)
+  const [previousGenId, setPreviousGenId] = useState<string | null>(null)
   const [error, setError]                 = useState<string | null>(null)
   const [showReason, setShowReason]       = useState(false)
   const startTime = useRef(Date.now())
@@ -283,7 +290,7 @@ function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegener
           to_email:          thread.sender_email,
           subject:           thread.subject,
           reply_body:        draft,
-          was_modified:      wasModified,
+          generation_id:     generationId,   // le serveur calcule la modification
           category:          thread.category,
           confidence:        thread.confidence,
           time_to_action_ms: Date.now() - startTime.current,
@@ -334,9 +341,9 @@ function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegener
           decision_label: option.label,
         }),
       })
-      const d = await res.json() as { body?: string; solved?: boolean; error?: string }
+      const d = await res.json() as { body?: string; solved?: boolean; generation_id?: string | null; error?: string }
       if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
-      if (d.body) onDraftChange(d.body)
+      if (d.body) { onDraftChange(d.body); onGenerationChange(d.generation_id ?? null) }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
     } finally { setDeciding(false) }
@@ -346,15 +353,16 @@ function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegener
     if (!draft.trim()) return
     setImproving(true); setError(null)
     setPreviousDraft(draft)
+    setPreviousGenId(generationId)
     try {
       const res = await fetch('/api/sav-krom/improve', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ current_draft: draft }),
+        body: JSON.stringify({ current_draft: draft, ticket_ref: thread.thread_id, parent_generation_id: generationId }),
       })
-      const d = await res.json() as { body?: string; error?: string }
+      const d = await res.json() as { body?: string; generation_id?: string | null; error?: string }
       if (!res.ok) throw new Error(d.error ?? `HTTP ${res.status}`)
-      if (d.body) onDraftChange(d.body)
+      if (d.body) { onDraftChange(d.body); onGenerationChange(d.generation_id ?? null) }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur inconnue')
       setPreviousDraft(null)
@@ -362,7 +370,7 @@ function ReplyPanel({ thread, draft, onDraftChange, onSent, onArchive, onRegener
   }
 
   function undoImprove() {
-    if (previousDraft !== null) { onDraftChange(previousDraft); setPreviousDraft(null) }
+    if (previousDraft !== null) { onDraftChange(previousDraft); onGenerationChange(previousGenId); setPreviousDraft(null) }
   }
 
   return (
@@ -646,6 +654,7 @@ export default function SavKromPage() {
   const [gmailNotice, setGmailNotice]   = useState<{ ok: boolean; text: string } | null>(null)
   const [doneStatuses, setDoneStatuses] = useState<Record<string, 'sent' | 'archived'>>({})
   const [drafts, setDrafts]             = useState<Record<string, string>>({})
+  const [genIds, setGenIds]             = useState<Record<string, string | null>>({})
   const [tab, setTab]                   = useUrlState<'pending' | 'done'>('tab', 'pending')
   const [showRules, setShowRules]       = useState(false)
   const [search, setSearch]             = useState('')
@@ -738,7 +747,7 @@ export default function SavKromPage() {
   }, [])
 
   // ── Process one thread (AI) ─────────────────────────────────────────────
-  async function processThread(raw: RawThread) {
+  async function processThread(raw: RawThread, regenerate = false) {
     if (fetchingRef.current.has(raw.thread_id)) return
     fetchingRef.current.add(raw.thread_id)
     setProcessingId(raw.thread_id)
@@ -747,7 +756,7 @@ export default function SavKromPage() {
       const res = await fetch('/api/sav-krom/process', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(raw),
+        body: JSON.stringify(regenerate ? { ...raw, regenerate: true } : raw),
       })
       const thread = await res.json() as ProcessedThread & { error?: string }
       if (!res.ok) {
@@ -760,6 +769,10 @@ export default function SavKromPage() {
       setDrafts(prev => {
         if (raw.thread_id in prev) return prev
         return { ...prev, [raw.thread_id]: thread.draft_reply }
+      })
+      setGenIds(prev => {
+        if (raw.thread_id in prev) return prev
+        return { ...prev, [raw.thread_id]: thread.generation_id ?? null }
       })
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erreur réseau'
@@ -1089,6 +1102,8 @@ export default function SavKromPage() {
           <ReplyPanel
             thread={selected}
             draft={drafts[selected.thread_id] ?? ''}
+            generationId={genIds[selected.thread_id] ?? null}
+            onGenerationChange={id => setGenIds(prev => ({ ...prev, [selected.thread_id]: id }))}
             onDraftChange={v => setDrafts(prev => ({ ...prev, [selected.thread_id]: v }))}
             onSent={handleSent}
             onArchive={handleArchive}
@@ -1097,9 +1112,10 @@ export default function SavKromPage() {
               if (!raw) return
               // Vider draft + cache pour forcer la mise à jour
               setDrafts(prev => { const n = { ...prev }; delete n[raw.thread_id]; return n })
+              setGenIds(prev => { const n = { ...prev }; delete n[raw.thread_id]; return n })
               setProcessedCache(prev => { const n = { ...prev }; delete n[raw.thread_id]; return n })
               fetchingRef.current.delete(raw.thread_id)
-              processThread(raw)
+              processThread(raw, true)   // ignore le brouillon enregistré
             }}
           />
         ) : null}

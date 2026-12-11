@@ -2,14 +2,14 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { processOneThread } from '@/lib/sav-krom/orchestrator'
-import { savGuard } from '@/lib/sav/auth'
+import { savAuth } from '@/lib/sav/auth'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 60
 
 export async function POST(req: NextRequest) {
-  const denied = await savGuard(req, 'krom', 'read')
-  if (denied) return denied
+  const auth = await savAuth(req, 'krom', 'read')
+  if (auth instanceof NextResponse) return auth
   let body: {
     thread_id:     string
     subject:       string
@@ -18,6 +18,7 @@ export async function POST(req: NextRequest) {
     sender_name:   string
     received_at:   string
     message_count: number
+    regenerate?:   boolean   // « Régénérer » : ignore le brouillon enregistré
   }
 
   try { body = await req.json() }
@@ -36,6 +37,7 @@ export async function POST(req: NextRequest) {
       body.sender_name,
       body.received_at,
       body.message_count,
+      { regenerate: body.regenerate === true, userEmail: auth.email || null },
     )
     return NextResponse.json(result)
   } catch (err) {
